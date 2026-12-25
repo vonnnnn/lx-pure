@@ -37,7 +37,7 @@ targets:
       base:
         INFOPLIST_FILE: LXPure/Info.plist
         PRODUCT_NAME: "LXPure"
-        PRODUCT_BUNDLE_IDENTIFIER: com.lxpure.music
+        PRODUCT_BUNDLE_IDENTIFIER: app.cherry7079.plum2627
         DISPLAY_NAME: "轻雪音乐"
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
@@ -57,7 +57,7 @@ targets:
       - target: LXPure
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.lxpure.music.tests
+        PRODUCT_BUNDLE_IDENTIFIER: app.cherry7079.plum2627.tests
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/LXPure.app/LXPure"
         BUNDLE_LOADER: "$(TEST_HOST)"
