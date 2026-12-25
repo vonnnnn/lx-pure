@@ -37,11 +37,18 @@ targets:
       base:
         INFOPLIST_FILE: LXPure/Info.plist
         PRODUCT_NAME: "LXPure"
-        PRODUCT_BUNDLE_IDENTIFIER: app.cherry7079.plum2627
+        PRODUCT_BUNDLE_IDENTIFIER: com.lxpure.music
         DISPLAY_NAME: "轻雪音乐"
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/Frameworks"
+    postBuildScripts:
+      - name: Cherry bundle id for Release
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$CONFIGURATION" = "Release" ]; then
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier app.cherry7079.plum2627" "$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+          fi
     scheme:
       testTargets:
         - LXPureTests
