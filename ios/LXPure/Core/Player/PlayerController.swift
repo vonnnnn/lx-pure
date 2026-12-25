@@ -173,6 +173,7 @@ final class PlayerController: ObservableObject {
     private var visualsTrackId: String?
     private var pendingInitialSeekMs: Int64?
     private var lyricsLoadedForTrackId: String?
+    private var lastNowPlayingLyricText: String?
     private var lastCursorPersistUptime: TimeInterval = 0
     private var lastPersistedQueueCount: Int = 0
     private var lastPersistedSliceStart: Int = -1
@@ -2657,6 +2658,8 @@ final class PlayerController: ObservableObject {
                 self.state.lyrics = ParsedLyrics()
             }
             self.state.isLoadingLyrics = false
+            self.lastNowPlayingLyricText = nil
+            self.updateNowPlayingInfo()
         }
     }
 
@@ -2952,6 +2955,12 @@ final class PlayerController: ObservableObject {
                 if self.pendingInitialSeekMs == nil && !self.isSeeking {
                     self.persistCursor(force: false)
                 }
+                // Dynamic Island / Lock Screen lyric roll: system Now Playing has no
+                // lyric field, so refresh when the active lyric line changes.
+                let lyricText = self.currentLyricText(at: nextPos)
+                if lyricText != self.lastNowPlayingLyricText {
+                    self.updateNowPlayingInfo()
+                }
                 self.maybePreloadNextTrack()
             }
         }
@@ -3175,6 +3184,13 @@ final class PlayerController: ObservableObject {
         return (state.isPlaying && !state.isBuffering) || isResolvingOrBufferingForPlay ? 1.0 : 0.0
     }
 
+    private func currentLyricText(at positionMs: Int64) -> String? {
+        let idx = state.lyrics.activeIndex(at: positionMs)
+        guard idx >= 0, idx < state.lyrics.lines.count else { return nil }
+        let text = state.lyrics.lines[idx].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
     private func updateNowPlayingInfo() {
         guard let track = state.currentTrack else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -3190,7 +3206,7 @@ final class PlayerController: ObservableObject {
         let playbackRate = effectiveNowPlayingPlaybackRate
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
-            MPMediaItemPropertyArtist: track.artist,
+            MPMediaItemPropertyArtist: currentLyricText(at: Int64(elapsedSec * 1000.0)) ?? track.artist,
             MPMediaItemPropertyAlbumTitle: track.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsedSec,
             MPMediaItemPropertyPlaybackDuration: Double(max(progress.durationMs, state.durationMs, track.durationMs)) / 1000.0,
@@ -3200,6 +3216,7 @@ final class PlayerController: ObservableObject {
         if let cachedArtwork {
             info[MPMediaItemPropertyArtwork] = cachedArtwork
         }
+        lastNowPlayingLyricText = currentLyricText(at: Int64(elapsedSec * 1000.0))
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
