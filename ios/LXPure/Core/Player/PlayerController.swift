@@ -3205,8 +3205,8 @@ final class PlayerController: ObservableObject {
         }
         let playbackRate = effectiveNowPlayingPlaybackRate
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: track.title,
-            MPMediaItemPropertyArtist: currentLyricText(at: Int64(elapsedSec * 1000.0)) ?? track.artist,
+            MPMediaItemPropertyTitle: currentLyricText(at: Int64(elapsedSec * 1000.0)) ?? track.title,
+            MPMediaItemPropertyArtist: currentLyricText(at: Int64(elapsedSec * 1000.0)) == nil ? track.artist : "\(track.artist) · \(track.title)",
             MPMediaItemPropertyAlbumTitle: track.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsedSec,
             MPMediaItemPropertyPlaybackDuration: Double(max(progress.durationMs, state.durationMs, track.durationMs)) / 1000.0,
