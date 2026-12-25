@@ -2050,6 +2050,9 @@ class PlaybackResilienceHardeningTest {
         override suspend fun getCompletedOnce(): List<DownloadEntity> =
             store.values.filter { it.status == DownloadStatus.COMPLETED.name }
 
+        override suspend fun countCompletedOnce(): Int =
+            store.values.count { it.status == DownloadStatus.COMPLETED.name }
+
         override suspend fun upsert(entity: DownloadEntity) {
             store[entity.trackId] = entity
             publish()

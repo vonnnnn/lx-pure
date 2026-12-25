@@ -37,6 +37,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>用于将生成的聆听报告高清海报保存至系统相册</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

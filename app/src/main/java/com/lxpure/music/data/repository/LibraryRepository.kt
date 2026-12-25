@@ -4,19 +4,38 @@ import androidx.room.withTransaction
 import com.lxpure.music.data.local.AppDatabase
 import com.lxpure.music.data.local.FavoriteEntity
 import com.lxpure.music.data.local.HistoryEntity
+import com.lxpure.music.data.local.ListeningEventDao
+import com.lxpure.music.data.local.ListeningEventEntity
+import com.lxpure.music.data.local.ListeningLegacySnapshotDao
+import com.lxpure.music.data.local.ListeningSnapshotMetaEntity
 import com.lxpure.music.data.local.PlaylistEntity
 import com.lxpure.music.data.local.PlaylistTrackEntity
 import com.lxpure.music.data.local.SearchHistoryEntity
 import com.lxpure.music.data.local.roomJson
 import com.lxpure.music.domain.model.DownloadRecord
+import com.lxpure.music.domain.model.LegacyHistoryRecord
+import com.lxpure.music.domain.model.ListeningEvent
+import com.lxpure.music.domain.model.ListeningReport
+import com.lxpure.music.domain.model.ListeningReportBuilder
+import com.lxpure.music.domain.model.ListeningReportPeriod
+import com.lxpure.music.domain.model.MAX_STORED_EVENTS
 import com.lxpure.music.domain.model.Track
 import com.lxpure.music.domain.model.UserPlaylist
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 sealed class CreatePlaylistResult {
     data class Created(
@@ -105,6 +124,12 @@ class LibraryRepository(private val db: AppDatabase) {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val listeningEventDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    private val _listeningEventsVersion = MutableStateFlow(0)
+    val listeningEventsVersion: StateFlow<Int> = _listeningEventsVersion.asStateFlow()
+
     val favorites: Flow<List<Track>> = db.favoriteDao().observeAll().map { list ->
         list.mapNotNull { it.toTrackOrNull() }
     }.flowOn(Dispatchers.Default)
@@ -165,8 +190,51 @@ class LibraryRepository(private val db: AppDatabase) {
         }
     }
 
+    private suspend fun ensureLegacySnapshotInitializedInTransaction(
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        snapshotDaoProvider: () -> ListeningLegacySnapshotDao = { db.listeningLegacySnapshotDao() }
+    ): ListeningSnapshotMetaEntity {
+        val dao = snapshotDaoProvider()
+        dao.getMetaOnce()?.let { return it }
+        val nowZoned = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId)
+        val meta = ListeningSnapshotMetaEntity(
+            id = 1,
+            initialized = true,
+            snapshotYear = nowZoned.year,
+            snapshotMonthKey = "%04d-%02d".format(Locale.US, nowZoned.year, nowZoned.monthValue),
+            snapshotTakenAt = nowEpochMs,
+            clearedByUser = false
+        )
+        dao.upsertMeta(meta)
+        return meta
+    }
+
+    internal suspend fun ensureLegacySnapshotInitializedInternal(
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        runInTransaction: suspend (suspend () -> ListeningSnapshotMetaEntity) -> ListeningSnapshotMetaEntity = { block ->
+            db.withTransaction { block() }
+        },
+        snapshotDaoProvider: () -> ListeningLegacySnapshotDao = { db.listeningLegacySnapshotDao() }
+    ): ListeningSnapshotMetaEntity = withContext(Dispatchers.IO) {
+        snapshotDaoProvider().getMetaOnce()?.let { return@withContext it }
+        runInTransaction {
+            ensureLegacySnapshotInitializedInTransaction(
+                nowEpochMs = nowEpochMs,
+                zoneId = zoneId,
+                snapshotDaoProvider = snapshotDaoProvider
+            )
+        }
+    }
+
+    suspend fun ensureLegacySnapshotInitialized(
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): ListeningSnapshotMetaEntity = ensureLegacySnapshotInitializedInternal(nowEpochMs = nowEpochMs)
+
     suspend fun recordPlay(track: Track) = withContext(Dispatchers.IO) {
         db.withTransaction {
+            ensureLegacySnapshotInitializedInTransaction()
             val existing = db.historyDao().getById(track.id)
             db.historyDao().upsert(
                 HistoryEntity(
@@ -311,4 +379,112 @@ class LibraryRepository(private val db: AppDatabase) {
     suspend fun deleteSearchQuery(query: String) = db.searchHistoryDao().delete(query)
 
     suspend fun clearSearchHistory() = db.searchHistoryDao().clear()
+
+    internal suspend fun recordListeningEventInternal(
+        event: ListeningEvent,
+        notifyVersion: Boolean = true,
+        runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> db.withTransaction { block() } },
+        daoProvider: () -> ListeningEventDao = { db.listeningEventDao() }
+    ) = withContext(listeningEventDispatcher) {
+        runInTransaction {
+            val dao = daoProvider()
+            val existingId = dao.findIdBySession(event.trackId, event.startedAt)
+            val entity = ListeningEventEntity.fromDomain(event).copy(id = existingId ?: 0L)
+            dao.insert(entity)
+            if (existingId == null && dao.countAll() > MAX_STORED_EVENTS) {
+                dao.pruneOlderThan(MAX_STORED_EVENTS)
+            }
+        }
+        if (notifyVersion) {
+            _listeningEventsVersion.update { it + 1 }
+        }
+    }
+
+    suspend fun recordListeningEvent(
+        event: ListeningEvent,
+        notifyVersion: Boolean = true
+    ) = recordListeningEventInternal(event = event, notifyVersion = notifyVersion)
+
+    internal suspend fun clearListeningDataInternal(
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        runInTransaction: suspend (suspend () -> Unit) -> Unit = { block -> db.withTransaction { block() } },
+        eventDaoProvider: () -> ListeningEventDao = { db.listeningEventDao() },
+        snapshotDaoProvider: () -> ListeningLegacySnapshotDao = { db.listeningLegacySnapshotDao() }
+    ) = withContext(listeningEventDispatcher) {
+        val nowZoned = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId)
+        val currentMonthKey = "%04d-%02d".format(Locale.US, nowZoned.year, nowZoned.monthValue)
+        runInTransaction {
+            eventDaoProvider().clearAll()
+            val snapshotDao = snapshotDaoProvider()
+            snapshotDao.clearAll()
+            snapshotDao.upsertMeta(
+                ListeningSnapshotMetaEntity(
+                    id = 1,
+                    initialized = true,
+                    snapshotYear = nowZoned.year,
+                    snapshotMonthKey = currentMonthKey,
+                    snapshotTakenAt = nowEpochMs,
+                    clearedByUser = true
+                )
+            )
+        }
+        _listeningEventsVersion.update { it + 1 }
+    }
+
+    suspend fun clearListeningData(nowEpochMs: Long = System.currentTimeMillis()) =
+        clearListeningDataInternal(nowEpochMs = nowEpochMs)
+
+    suspend fun loadListeningReport(
+        period: ListeningReportPeriod,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): ListeningReport = withContext(Dispatchers.IO) {
+        val zoneId = ZoneId.systemDefault()
+        val nowZoned = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId)
+        val todayKey = nowZoned.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val currentMonthKey = "%04d-%02d".format(Locale.US, nowZoned.year, nowZoned.monthValue)
+
+        val meta = ensureLegacySnapshotInitialized(nowEpochMs)
+
+        val eventEntities = when (period) {
+            ListeningReportPeriod.TODAY -> db.listeningEventDao().getByDayOnce(todayKey)
+            ListeningReportPeriod.MONTH -> db.listeningEventDao().getByMonthOnce(currentMonthKey)
+            ListeningReportPeriod.YEAR -> db.listeningEventDao().getByYearOnce(nowZoned.year)
+        }
+        val events = eventEntities.map { it.toDomain() }
+
+        val legacySnapshot = if (period == ListeningReportPeriod.TODAY) {
+            emptyList()
+        } else {
+            db.listeningLegacySnapshotDao().getAllOnce().mapNotNull { entity ->
+                val track = entity.toTrackOrNull() ?: return@mapNotNull null
+                LegacyHistoryRecord(
+                    track = track,
+                    playCount = entity.playCount.coerceAtLeast(1),
+                    playedAt = entity.playedAt
+                )
+            }
+        }
+        val knownTracks = db.historyDao().getAllOnce().mapNotNull { it.toTrackOrNull() }
+        val favoriteTracks = db.favoriteDao().getAllOnce().mapNotNull { it.toTrackOrNull() }
+        val playlistsCount = db.playlistDao().countAllPlaylists()
+        val totalPlaylistTracksCount = db.playlistDao().countAllPlaylistTracks()
+        val downloadsCount = db.downloadDao().countCompletedOnce()
+
+        ListeningReportBuilder.build(
+            period = period,
+            events = events,
+            legacyHistory = legacySnapshot,
+            favorites = favoriteTracks,
+            playlistsCount = playlistsCount,
+            totalPlaylistTracksCount = totalPlaylistTracksCount,
+            downloadsCount = downloadsCount,
+            nowEpochMs = nowEpochMs,
+            zoneId = zoneId,
+            legacySnapshotYear = meta.snapshotYear,
+            legacySnapshotMonthKey = meta.snapshotMonthKey,
+            knownTracks = knownTracks,
+            allowColdStartFavorites = !meta.clearedByUser
+        )
+    }
 }

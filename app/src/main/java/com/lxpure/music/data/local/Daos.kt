@@ -13,6 +13,9 @@ interface FavoriteDao {
     @Query("SELECT * FROM favorites ORDER BY addedAt DESC")
     fun observeAll(): Flow<List<FavoriteEntity>>
 
+    @Query("SELECT * FROM favorites ORDER BY addedAt DESC")
+    suspend fun getAllOnce(): List<FavoriteEntity>
+
     @Query("SELECT trackId FROM favorites")
     fun observeIds(): Flow<List<String>>
 
@@ -47,6 +50,9 @@ interface PlaylistDao {
 
     @Query("SELECT COUNT(*) FROM playlists")
     suspend fun countAllPlaylists(): Int
+
+    @Query("SELECT COUNT(*) FROM playlist_tracks")
+    suspend fun countAllPlaylistTracks(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: PlaylistEntity): Long
@@ -113,6 +119,9 @@ interface HistoryDao {
     @Query("SELECT * FROM play_history ORDER BY playedAt DESC LIMIT 100")
     fun observeRecent(): Flow<List<HistoryEntity>>
 
+    @Query("SELECT * FROM play_history ORDER BY playCount DESC, playedAt DESC")
+    suspend fun getAllOnce(): List<HistoryEntity>
+
     @Query("SELECT * FROM play_history WHERE trackId = :trackId LIMIT 1")
     suspend fun getById(trackId: String): HistoryEntity?
 
@@ -161,6 +170,9 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE status = 'COMPLETED'")
     suspend fun getCompletedOnce(): List<DownloadEntity>
 
+    @Query("SELECT COUNT(*) FROM downloads WHERE status = 'COMPLETED'")
+    suspend fun countCompletedOnce(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: DownloadEntity)
 
@@ -184,4 +196,49 @@ interface SearchHistoryDao {
 
     @Query("DELETE FROM search_history")
     suspend fun clear()
+}
+
+@Dao
+interface ListeningEventDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: ListeningEventEntity): Long
+
+    @Query("SELECT id FROM listening_events WHERE trackId = :trackId AND startedAt = :startedAt LIMIT 1")
+    suspend fun findIdBySession(trackId: String, startedAt: Long): Long?
+
+    @Query("SELECT COUNT(*) FROM listening_events")
+    suspend fun countAll(): Int
+
+    @Query("SELECT * FROM listening_events ORDER BY startedAt DESC")
+    suspend fun getAllOnce(): List<ListeningEventEntity>
+
+    @Query("SELECT * FROM listening_events WHERE year = :year ORDER BY startedAt DESC")
+    suspend fun getByYearOnce(year: Int): List<ListeningEventEntity>
+
+    @Query("SELECT * FROM listening_events WHERE monthKey = :monthKey ORDER BY startedAt DESC")
+    suspend fun getByMonthOnce(monthKey: String): List<ListeningEventEntity>
+
+    @Query("SELECT * FROM listening_events WHERE dayKey = :dayKey ORDER BY startedAt DESC")
+    suspend fun getByDayOnce(dayKey: String): List<ListeningEventEntity>
+
+    @Query("DELETE FROM listening_events WHERE id NOT IN (SELECT id FROM listening_events ORDER BY startedAt DESC, id DESC LIMIT :keepLimit)")
+    suspend fun pruneOlderThan(keepLimit: Int = 50_000)
+
+    @Query("DELETE FROM listening_events")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ListeningLegacySnapshotDao {
+    @Query("SELECT * FROM listening_legacy_snapshot ORDER BY playCount DESC, playedAt DESC")
+    suspend fun getAllOnce(): List<ListeningLegacySnapshotEntity>
+
+    @Query("SELECT * FROM listening_snapshot_meta WHERE id = 1 LIMIT 1")
+    suspend fun getMetaOnce(): ListeningSnapshotMetaEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMeta(meta: ListeningSnapshotMetaEntity)
+
+    @Query("DELETE FROM listening_legacy_snapshot")
+    suspend fun clearAll()
 }

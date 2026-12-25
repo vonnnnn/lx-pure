@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,7 +31,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,10 +73,12 @@ fun SettingsScreen(
     onToggleTranslation: (Boolean) -> Unit,
     onScanLocalMusic: () -> Unit,
     onClearCache: () -> Unit,
+    onClearListeningData: () -> Unit = {},
     onCheckUpdate: () -> Unit = {}
 ) {
     val lxColors = LocalLxColors.current
     val readyCount = sources.count { it.enabled && it.status == UserApiRuntimeStatus.READY }
+    var showClearListeningDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -304,6 +312,26 @@ fun SettingsScreen(
                             color = lxColors.accent
                         )
                     }
+                    HorizontalDivider(color = lxColors.hairline)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showClearListeningDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("清空聆听记录", style = MaterialTheme.typography.titleMedium, color = lxColors.textPrimary)
+                            Text("清除所有聆听报告统计与历史快照，不影响收藏、歌单和最近播放", style = MaterialTheme.typography.bodyMedium, color = lxColors.textSecondary)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "清空",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = lxColors.danger
+                        )
+                    }
                 }
             }
 
@@ -349,6 +377,34 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showClearListeningDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearListeningDialog = false },
+            title = { Text("清空聆听记录", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    text = "将永久清除今日、本月及年度聆听报告的统计记录（不影响收藏、自建歌单与最近播放），此操作不可恢复。",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearListeningDialog = false
+                        onClearListeningData()
+                    }
+                ) {
+                    Text("确认清空", color = lxColors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearListeningDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }
 

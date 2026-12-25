@@ -108,6 +108,7 @@ import com.lxpure.music.ui.library.LibraryCollectionType
 import com.lxpure.music.ui.library.LibraryScreen
 import com.lxpure.music.ui.player.FullPlayerScreen
 import com.lxpure.music.ui.player.QueueBottomSheet
+import com.lxpure.music.ui.report.ListeningReportScreen
 import com.lxpure.music.ui.search.PendingSearchRequest
 import com.lxpure.music.ui.search.SearchScreen
 import com.lxpure.music.ui.settings.SettingsScreen
@@ -177,6 +178,7 @@ private fun LxPureRoot(container: AppContainer) {
     val playlists by container.libraryRepository.userPlaylists.collectAsState(initial = emptyList())
     val downloads by container.libraryRepository.downloads.collectAsState(initial = emptyList())
     val searchHistory by container.libraryRepository.searchHistory.collectAsState(initial = emptyList())
+    val listeningEventsVersion by container.libraryRepository.listeningEventsVersion.collectAsState()
     val localTracks by container.localMusicScanner.localTracks.collectAsState()
     val isScanningLocal by container.localMusicScanner.isScanning.collectAsState()
     val updateState by container.appUpdateManager.state.collectAsState()
@@ -188,6 +190,7 @@ private fun LxPureRoot(container: AppContainer) {
     }
     val backStack = remember { mutableStateListOf<SubRoute>() }
     var isPlayerExpanded by remember { mutableStateOf(false) }
+    var showListeningReport by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var actionSheetTrack by remember { mutableStateOf<Track?>(null) }
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
@@ -325,6 +328,7 @@ private fun LxPureRoot(container: AppContainer) {
 
     fun navigateToQueueSource(source: PlaybackQueueSource) {
         isPlayerExpanded = false
+        showListeningReport = false
         val target: SubRoute? = when (source.type) {
             QueueSourceType.FAVORITES -> SubRoute.Collection(LibraryCollectionType.FAVORITES)
             QueueSourceType.LOCAL -> SubRoute.Collection(LibraryCollectionType.LOCAL)
@@ -351,6 +355,7 @@ private fun LxPureRoot(container: AppContainer) {
         val trimmed = artistName.trim()
         if (trimmed.isEmpty() || ArtistParser.isUnknownPlaceholder(trimmed)) return
         isPlayerExpanded = false
+        showListeningReport = false
         showQueueSheet = false
         actionSheetTrack = null
         addToPlaylistTrack = null
@@ -428,15 +433,17 @@ private fun LxPureRoot(container: AppContainer) {
             )
             if (result == SnackbarResult.ActionPerformed && event.openSourceManager) {
                 isPlayerExpanded = false
+                showListeningReport = false
                 backStack.add(SubRoute.SourceManager)
             }
         }
     }
 
-    // Predictive Back navigation: Player Sheet -> SubRoute -> Library Tab
-    BackHandler(enabled = isPlayerExpanded || backStack.isNotEmpty() || activeTab != BottomTab.LIBRARY) {
+    // Predictive Back navigation: Player Sheet -> Listening Report -> SubRoute -> Library Tab
+    BackHandler(enabled = isPlayerExpanded || showListeningReport || backStack.isNotEmpty() || activeTab != BottomTab.LIBRARY) {
         when {
             isPlayerExpanded -> isPlayerExpanded = false
+            showListeningReport -> showListeningReport = false
             backStack.isNotEmpty() -> popBackStack()
             activeTab != BottomTab.LIBRARY -> activeTab = BottomTab.LIBRARY
         }
@@ -470,10 +477,12 @@ private fun LxPureRoot(container: AppContainer) {
         // Dynamically sync system status bar & navigation bar icon contrast with App theme and immersive player
         val useLightSystemBars = !lxColors.isDark && !(isPlayerExpanded && hasCurrentTrack)
         SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
-            WindowInsetsControllerCompat(window, view).apply {
-                isAppearanceLightStatusBars = useLightSystemBars
-                isAppearanceLightNavigationBars = useLightSystemBars
+            if (!showListeningReport) {
+                val window = (view.context as? Activity)?.window ?: return@SideEffect
+                WindowInsetsControllerCompat(window, view).apply {
+                    isAppearanceLightStatusBars = useLightSystemBars
+                    isAppearanceLightNavigationBars = useLightSystemBars
+                }
             }
         }
 
@@ -507,6 +516,7 @@ private fun LxPureRoot(container: AppContainer) {
                         bottomPadding = contentBottomPadding,
                         onOpenSettings = { backStack.add(SubRoute.Settings) },
                         onOpenSourceManager = { backStack.add(SubRoute.SourceManager) },
+                        onOpenListeningReport = { showListeningReport = true },
                         onOpenCollection = { type -> backStack.add(SubRoute.Collection(type)) },
                         onOpenPlaylist = { playlist -> backStack.add(SubRoute.UserPlaylistDetail(playlist.id)) },
                         onPlayTrack = { track ->
@@ -931,6 +941,13 @@ private fun LxPureRoot(container: AppContainer) {
                                 showToast("已清理音频与封面缓存")
                             }
                         },
+                        onClearListeningData = {
+                            scope.launch {
+                                container.playerController.discardActiveListeningSession()
+                                container.libraryRepository.clearListeningData()
+                                showToast("已清空聆听记录")
+                            }
+                        },
                         onCheckUpdate = { container.appUpdateManager.checkForUpdate(manual = true) }
                     )
 
@@ -948,12 +965,13 @@ private fun LxPureRoot(container: AppContainer) {
             // Bottom Floating Stack: Snackbar sits cleanly above the scrim dock (0dp when idle) so it
             // neither adds idle dead space nor pulls the vertical scrim behind the floating toast.
             val hasBottomDock = hasCurrentTrack || showBottomNav
+            val isImmersiveOverlayOpen = (isPlayerExpanded && hasCurrentTrack) || showListeningReport
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
             ) {
-                if (!isPlayerExpanded || !hasCurrentTrack) {
+                if (!isImmersiveOverlayOpen) {
                     SnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier
@@ -1008,6 +1026,42 @@ private fun LxPureRoot(container: AppContainer) {
                         }
                     }
                 }
+            }
+
+            // Immersive Full-Screen Listening Report Overlay (sits above tabs & mini-player, below full-screen player)
+            AnimatedVisibility(
+                visible = showListeningReport,
+                enter = slideInVertically(initialOffsetY = { it / 5 }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it / 5 }) + fadeOut()
+            ) {
+                ListeningReportScreen(
+                    libraryRepository = container.libraryRepository,
+                    imageLoader = container.imageLoader,
+                    currentTrackId = playerState.currentTrack?.id,
+                    isPlaying = playerState.isPlaying,
+                    listeningEventsVersion = listeningEventsVersion,
+                    restoreLightSystemBars = useLightSystemBars,
+                    onCheckpointListeningSession = { container.playerController.checkpointListeningSessionNow() },
+                    onClose = { showListeningReport = false },
+                    onPlayTrack = { track, reportTracks ->
+                        val idx = reportTracks.indexOfFirst { it.id == track.id }
+                        if (idx >= 0) {
+                            container.playerController.playTracks(
+                                tracks = reportTracks,
+                                startIndex = idx,
+                                queueSource = PlaybackQueueSource(QueueSourceType.HISTORY, "聆听报告")
+                            )
+                        } else {
+                            container.playerController.playTracks(
+                                tracks = listOf(track) + reportTracks,
+                                startIndex = 0,
+                                queueSource = PlaybackQueueSource(QueueSourceType.HISTORY, "聆听报告")
+                            )
+                        }
+                    },
+                    onTogglePlayPause = { container.playerController.togglePlayPause() },
+                    onShowMessage = { showToast(it) }
+                )
             }
 
             // Full-Screen Immersive Fluid Player Overlay
@@ -1085,8 +1139,8 @@ private fun LxPureRoot(container: AppContainer) {
                 }
             }
 
-            // Expanded FullPlayer Snackbar sits cleanly below the top header bar so it never obstructs transport controls
-            if (isPlayerExpanded && hasCurrentTrack) {
+            // Expanded FullPlayer / Listening Report Snackbar sits cleanly below the top header bar
+            if (isImmersiveOverlayOpen) {
                 SnackbarHost(
                     hostState = snackbarHostState,
                     modifier = Modifier

@@ -56,6 +56,7 @@ struct RootView: View {
     @State private var path: [AppRoute] = []
     @StateObject private var discoverState = DiscoverState()
     @State private var isPlayerExpanded = false
+    @State private var showListeningReport = false
     @State private var showQueueSheet = false
     @State private var actionSheetTrack: Track?
     @State private var addToPlaylistTrack: Track?
@@ -73,7 +74,7 @@ struct RootView: View {
     @State private var toastDismissTask: Task<Void, Never>?
 
     private var hasBlockingModalForUpdateSheet: Bool {
-        isPlayerExpanded || showQueueSheet || actionSheetTrack != nil || addToPlaylistTrack != nil || playerAddToPlaylistTrack != nil
+        isPlayerExpanded || showListeningReport || showQueueSheet || actionSheetTrack != nil || addToPlaylistTrack != nil || playerAddToPlaylistTrack != nil
     }
 
     private var isUpdateSheetPresented: Bool {
@@ -252,6 +253,53 @@ struct RootView: View {
                 addToPlaylistSheet(for: track)
             }
         }
+        .background {
+            Color.clear
+                .fullScreenCover(isPresented: $showListeningReport) {
+                    ZStack(alignment: .top) {
+                        ListeningReportView(
+                            libraryStore: libraryStore,
+                            currentPlayingTrackId: playerController.state.currentTrack?.id,
+                            isPlaying: playerController.state.isPlaying,
+                            onCheckpointListeningSession: {
+                                playerController.checkpointListeningSessionIfEffective(notifyVersion: false)
+                            },
+                            onPlayTrack: { track, queue in
+                                playerController.playTrack(
+                                    track,
+                                    inQueue: queue.isEmpty ? [track] : queue,
+                                    queueSource: PlaybackQueueSource(type: .history, title: "聆听报告")
+                                )
+                            },
+                            onTogglePlayPause: {
+                                playerController.togglePlayPause()
+                            },
+                            onClose: {
+                                showListeningReport = false
+                            }
+                        )
+
+                        if let activeToast {
+                            ToastBannerView(
+                                event: activeToast,
+                                onAction: activeToast.openSourceManager ? {
+                                    self.activeToast = nil
+                                    showListeningReport = false
+                                    if path.last != .sourceManager {
+                                        path.append(.sourceManager)
+                                    }
+                                } : nil
+                            )
+                            .environment(\.lxPalette, .dark)
+                            .padding(.top, 64)
+                            .allowsHitTesting(activeToast.openSourceManager)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.easeInOut(duration: 0.22), value: activeToast?.id)
+                    .environment(\.lxPalette, effectivePalette)
+                }
+        }
         .sheet(isPresented: Binding(
             get: { showQueueSheet && !isPlayerExpanded },
             set: { showQueueSheet = $0 }
@@ -391,6 +439,11 @@ struct RootView: View {
                     playlists: libraryStore.userPlaylists,
                     isImportingPlaylist: isImportingPlaylist,
                     bottomInset: bottomContentInset,
+                    onOpenListeningReport: {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        playerController.checkpointListeningSessionIfEffective(notifyVersion: false)
+                        showListeningReport = true
+                    },
                     onOpenSettings: {
                         refreshStorageStats()
                         path.append(.settings)
@@ -726,6 +779,11 @@ struct RootView: View {
                         await refreshStorageStatsAsync()
                         showToast("已清理音频与封面缓存")
                     }
+                },
+                onClearListeningData: {
+                    playerController.discardActiveListeningSession()
+                    libraryStore.clearListeningData()
+                    showToast("已清空聆听记录")
                 },
                 onCheckUpdate: {
                     appUpdateManager.checkForUpdate(manual: true)

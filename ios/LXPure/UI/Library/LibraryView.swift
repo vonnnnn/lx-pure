@@ -27,6 +27,7 @@ struct LibraryView: View {
     let playlists: [UserPlaylist]
     let isImportingPlaylist: Bool
     let bottomInset: CGFloat
+    let onOpenListeningReport: () -> Void
     let onOpenSettings: () -> Void
     let onOpenSourceManager: () -> Void
     let onOpenCollection: (LibraryCollectionType) -> Void
@@ -53,6 +54,14 @@ struct LibraryView: View {
                         .foregroundColor(lx.textPrimary)
                     Spacer()
                     HStack(spacing: 6) {
+                        Button(action: onOpenListeningReport) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundColor(lx.textPrimary)
+                                .frame(width: 36, height: 36)
+                        }
+                        .accessibilityLabel("聆听报告")
+
                         Button {
                             if !isImportingPlaylist { showImportSheet = true }
                         } label: {

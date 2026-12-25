@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DownloadDone
@@ -81,7 +82,8 @@ fun LibraryScreen(
     onOpenPlaylist: (UserPlaylist) -> Unit,
     onPlayTrack: (Track) -> Unit,
     onCreatePlaylist: (String) -> Unit,
-    onImportExternalPlaylist: (String) -> Unit
+    onImportExternalPlaylist: (String) -> Unit,
+    onOpenListeningReport: () -> Unit = {}
 ) {
     val lxColors = LocalLxColors.current
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -110,6 +112,13 @@ fun LibraryScreen(
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = onOpenListeningReport) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "聆听报告",
+                            tint = lxColors.textPrimary
+                        )
+                    }
                     IconButton(
                         onClick = { if (!isImportingPlaylist) showImportDialog = true },
                         enabled = !isImportingPlaylist

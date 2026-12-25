@@ -8,6 +8,21 @@ private struct HistoryEntry: Codable, Sendable {
     var playCount: Int
 }
 
+private struct ListeningLegacySnapshotEntry: Codable, Sendable {
+    let track: Track
+    let playCount: Int
+    let playedAt: Int64
+}
+
+private struct ListeningLegacySnapshotFile: Codable, Sendable {
+    let initialized: Bool
+    let snapshotYear: Int
+    let snapshotMonthKey: String
+    let snapshotTakenAt: Int64
+    let clearedByUser: Bool
+    let entries: [ListeningLegacySnapshotEntry]
+}
+
 private struct TrackIdOnly: Decodable, Sendable {
     let id: String
 }
@@ -114,8 +129,34 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var userPlaylists: [UserPlaylist] = []
     @Published private(set) var downloads: [DownloadRecord] = []
     @Published private(set) var playlistTracksVersion: Int = 0
+    @Published private(set) var listeningEventsVersion: Int = 0
+
+    var listeningEventCount: Int {
+        var total = 0
+        for year in knownListeningEventYears {
+            total += ensureShardLoadedSync(year: year).count
+        }
+        return total
+    }
+
+    /// Read-only inspection helper exposing which yearly shards are currently decoded in memory.
+    var loadedListeningEventShardYears: Set<Int> {
+        Set(listeningEventsByYear.keys)
+    }
 
     private var historyEntries: [HistoryEntry] = []
+    private var listeningEventsByYear: [Int: [ListeningEvent]] = [:]
+    private var knownListeningEventYears: Set<Int> = []
+    private var unloadedShardCountUpperBound: [Int: Int] = [:]
+    private var listeningStorageGeneration: Int = 0
+    private var legacySnapshot = ListeningLegacySnapshotFile(
+        initialized: false,
+        snapshotYear: 1970,
+        snapshotMonthKey: "1970-01",
+        snapshotTakenAt: 0,
+        clearedByUser: false,
+        entries: []
+    )
     private var playlistTracksCache: [Int64: [Track]] = [:]
     private var playlistTracksCacheOrder: [Int64] = []
     private var playlistTrackIdsCache: [Int64: Set<String>] = [:]
@@ -126,7 +167,11 @@ final class LibraryStore: ObservableObject {
     private let baseDir: URL
     private let ioQueue = DispatchQueue(label: "com.lxpure.library.io", qos: .utility)
 
-    init(baseDirectory: URL? = nil) {
+    init(
+        baseDirectory: URL? = nil,
+        snapshotNowEpochMs: Int64? = nil,
+        snapshotTimeZone: TimeZone = .current
+    ) {
         if let baseDirectory {
             self.baseDir = baseDirectory
         } else {
@@ -135,7 +180,7 @@ final class LibraryStore: ObservableObject {
             self.baseDir = appSupport.appendingPathComponent("LXPure", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
-        loadAllSync()
+        loadAllSync(snapshotNowEpochMs: snapshotNowEpochMs, snapshotTimeZone: snapshotTimeZone)
 
         memoryWarningCancellable = NotificationCenter.default
             .publisher(for: UIApplication.didReceiveMemoryWarningNotification)
@@ -166,7 +211,7 @@ final class LibraryStore: ObservableObject {
         baseDir.appendingPathComponent(name)
     }
 
-    private func loadAllSync() {
+    private func loadAllSync(snapshotNowEpochMs: Int64?, snapshotTimeZone: TimeZone) {
         favorites = readJson("favorites.json") ?? []
         favoriteIds = Set(favorites.map(\.id))
 
@@ -177,6 +222,10 @@ final class LibraryStore: ObservableObject {
         userPlaylists = readJson("playlists.json") ?? []
         downloads = (readJson("downloads.json") ?? []).sorted { $0.updatedAt > $1.updatedAt }
         savedUserApis = (readJson("user_apis.json") ?? []).sorted { $0.priority < $1.priority }
+
+        knownListeningEventYears = scanListeningEventYearsOnDisk()
+        migrateMonolithicListeningEventsIfNeeded()
+        loadOrFreezeLegacySnapshot(nowEpochMs: snapshotNowEpochMs, timeZone: snapshotTimeZone)
     }
 
     private func readJson<T: Decodable>(_ filename: String) -> T? {
@@ -192,6 +241,162 @@ final class LibraryStore: ObservableObject {
             guard let data = try? JSONEncoder().encode(value) else { return }
             try? data.write(to: url, options: .atomic)
         }
+    }
+
+    @discardableResult
+    private func writeJsonSync<T: Encodable>(_ value: T, to filename: String) -> Bool {
+        let url = fileURL(filename)
+        guard let data = try? JSONEncoder().encode(value) else { return false }
+        do {
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private nonisolated static func listeningEventsFilename(forYear year: Int) -> String {
+        "listening_events_\(year).json"
+    }
+
+    private nonisolated static func parseListeningEventsShardYear(from filename: String) -> Int? {
+        let prefix = "listening_events_"
+        let suffix = ".json"
+        guard filename.hasPrefix(prefix), filename.hasSuffix(suffix) else { return nil }
+        let start = filename.index(filename.startIndex, offsetBy: prefix.count)
+        let end = filename.index(filename.endIndex, offsetBy: -suffix.count)
+        let yearPart = filename[start..<end]
+        guard yearPart.count == 4,
+              yearPart.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let year = Int(yearPart) else {
+            return nil
+        }
+        return year
+    }
+
+    private func scanListeningEventYearsOnDisk() -> Set<Int> {
+        guard let filenames = try? FileManager.default.contentsOfDirectory(atPath: baseDir.path) else {
+            return []
+        }
+        var years = Set<Int>()
+        for name in filenames {
+            if let year = Self.parseListeningEventsShardYear(from: name) {
+                years.insert(year)
+            }
+        }
+        return years
+    }
+
+    private static func mergeEventsDedupById(
+        existing: [ListeningEvent],
+        incoming: [ListeningEvent]
+    ) -> [ListeningEvent] {
+        var merged = existing
+        var indexById: [String: Int] = [:]
+        indexById.reserveCapacity(existing.count + incoming.count)
+        for (idx, event) in merged.enumerated() {
+            indexById[event.id] = idx
+        }
+        for event in incoming {
+            if let existingIdx = indexById[event.id] {
+                if event.listenedMs > merged[existingIdx].listenedMs {
+                    merged[existingIdx] = event
+                }
+            } else {
+                indexById[event.id] = merged.count
+                merged.append(event)
+            }
+        }
+        return merged
+    }
+
+    private func migrateMonolithicListeningEventsIfNeeded() {
+        let legacyURL = fileURL("listening_events.json")
+        guard FileManager.default.fileExists(atPath: legacyURL.path) else { return }
+        guard let data = try? Data(contentsOf: legacyURL),
+              let legacyEvents = try? JSONDecoder().decode([ListeningEvent].self, from: data) else {
+            return
+        }
+
+        let grouped = Dictionary(grouping: legacyEvents, by: \.year)
+        var allWritesSucceeded = true
+        for (year, incoming) in grouped {
+            let shardFilename = Self.listeningEventsFilename(forYear: year)
+            let shardURL = fileURL(shardFilename)
+            let existing: [ListeningEvent] = autoreleasepool {
+                guard let existingData = try? Data(contentsOf: shardURL),
+                      let parsed = try? JSONDecoder().decode([ListeningEvent].self, from: existingData) else {
+                    return []
+                }
+                return parsed
+            }
+            let merged = Self.mergeEventsDedupById(existing: existing, incoming: incoming)
+            if writeJsonSync(merged, to: shardFilename) {
+                knownListeningEventYears.insert(year)
+                unloadedShardCountUpperBound.removeValue(forKey: year)
+            } else {
+                allWritesSucceeded = false
+            }
+        }
+
+        if allWritesSucceeded {
+            try? FileManager.default.removeItem(at: legacyURL)
+        }
+    }
+
+    private func loadOrFreezeLegacySnapshot(nowEpochMs: Int64?, timeZone: TimeZone) {
+        let snapshotFilename = "listening_legacy_snapshot.json"
+        if let saved: ListeningLegacySnapshotFile = readJson(snapshotFilename), saved.initialized {
+            legacySnapshot = saved
+            return
+        }
+
+        let effectiveNowMs = nowEpochMs ?? Int64(Date().timeIntervalSince1970 * 1000)
+        let nowParts = ListeningCalendarHelper.dateParts(fromEpochMs: effectiveNowMs, timeZone: timeZone)
+
+        var entries: [ListeningLegacySnapshotEntry] = []
+        if !historyEntries.isEmpty {
+            var existingCountsByTrack: [String: Int] = [:]
+            if !knownListeningEventYears.isEmpty {
+                let decoder = JSONDecoder()
+                for year in knownListeningEventYears {
+                    autoreleasepool {
+                        let url = fileURL(Self.listeningEventsFilename(forYear: year))
+                        guard let data = try? Data(contentsOf: url),
+                              let events = try? decoder.decode([ListeningEvent].self, from: data) else {
+                            return
+                        }
+                        for event in events {
+                            existingCountsByTrack[event.trackId, default: 0] += 1
+                        }
+                    }
+                }
+            }
+
+            entries.reserveCapacity(historyEntries.count)
+            for entry in historyEntries {
+                let remaining = max(0, entry.playCount - (existingCountsByTrack[entry.track.id] ?? 0))
+                if remaining > 0 {
+                    entries.append(
+                        ListeningLegacySnapshotEntry(
+                            track: entry.track,
+                            playCount: remaining,
+                            playedAt: entry.playedAt
+                        )
+                    )
+                }
+            }
+        }
+
+        legacySnapshot = ListeningLegacySnapshotFile(
+            initialized: true,
+            snapshotYear: nowParts.year,
+            snapshotMonthKey: nowParts.monthKey,
+            snapshotTakenAt: effectiveNowMs,
+            clearedByUser: false,
+            entries: entries
+        )
+        writeJsonSync(legacySnapshot, to: snapshotFilename)
     }
 
     // MARK: - Favorites
@@ -654,5 +859,256 @@ final class LibraryStore: ObservableObject {
     func saveUserApis(_ list: [UserApiSource]) {
         savedUserApis = list.sorted { $0.priority < $1.priority }
         writeJson(savedUserApis, to: "user_apis.json")
+    }
+
+    // MARK: - Listening Ledger & Report
+
+    private func ensureShardLoadedSync(year: Int) -> [ListeningEvent] {
+        if let cached = listeningEventsByYear[year] {
+            return cached
+        }
+        guard knownListeningEventYears.contains(year) else {
+            return []
+        }
+        let loaded: [ListeningEvent] = readJson(Self.listeningEventsFilename(forYear: year)) ?? []
+        listeningEventsByYear[year] = loaded
+        unloadedShardCountUpperBound.removeValue(forKey: year)
+        return loaded
+    }
+
+    private func upperBoundEventCount(forUnloadedYear year: Int) -> Int {
+        if let cached = unloadedShardCountUpperBound[year] {
+            return cached
+        }
+        let url = fileURL(Self.listeningEventsFilename(forYear: year))
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        // Even a minimal ListeningEvent JSON object exceeds 165 bytes; dividing by 150 guarantees a safe upper bound.
+        let estimate = fileSize > 0 ? Int((fileSize + 149) / 150) : 0
+        unloadedShardCountUpperBound[year] = estimate
+        return estimate
+    }
+
+    func recordListeningEvent(_ event: ListeningEvent, notifyVersion: Bool = true) {
+        var yearEvents = ensureShardLoadedSync(year: event.year)
+        let isInsert: Bool
+        if let idx = yearEvents.lastIndex(where: { $0.id == event.id }) {
+            yearEvents[idx] = event
+            isInsert = false
+        } else {
+            yearEvents.append(event)
+            isInsert = true
+        }
+        listeningEventsByYear[event.year] = yearEvents
+        knownListeningEventYears.insert(event.year)
+        unloadedShardCountUpperBound.removeValue(forKey: event.year)
+        listeningStorageGeneration &+= 1
+
+        var dirtyYears: Set<Int> = [event.year]
+        var deletedYears: Set<Int> = []
+
+        if isInsert {
+            var estimatedTotal = 0
+            for y in knownListeningEventYears {
+                if let loaded = listeningEventsByYear[y] {
+                    estimatedTotal += loaded.count
+                } else {
+                    estimatedTotal += upperBoundEventCount(forUnloadedYear: y)
+                }
+            }
+            if estimatedTotal > ListeningSessionTracker.maxStoredEvents {
+                let sortedYears = knownListeningEventYears.sorted()
+                var exactTotal = 0
+                for y in sortedYears {
+                    exactTotal += ensureShardLoadedSync(year: y).count
+                }
+                var excess = exactTotal - ListeningSessionTracker.maxStoredEvents
+                if excess > 0 {
+                    for y in sortedYears {
+                        guard excess > 0 else { break }
+                        var list = listeningEventsByYear[y] ?? []
+                        if list.count <= excess {
+                            excess -= list.count
+                            listeningEventsByYear.removeValue(forKey: y)
+                            knownListeningEventYears.remove(y)
+                            unloadedShardCountUpperBound.removeValue(forKey: y)
+                            dirtyYears.remove(y)
+                            deletedYears.insert(y)
+                        } else {
+                            list.removeFirst(excess)
+                            excess = 0
+                            listeningEventsByYear[y] = list
+                            dirtyYears.insert(y)
+                        }
+                    }
+                }
+            }
+        }
+
+        if notifyVersion {
+            listeningEventsVersion &+= 1
+        }
+
+        for y in dirtyYears {
+            if let list = listeningEventsByYear[y] {
+                writeJson(list, to: Self.listeningEventsFilename(forYear: y))
+            }
+        }
+        for y in deletedYears {
+            let url = fileURL(Self.listeningEventsFilename(forYear: y))
+            ioQueue.async {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    func clearListeningData(
+        nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        timeZone: TimeZone = .current
+    ) {
+        let nowParts = ListeningCalendarHelper.dateParts(fromEpochMs: nowEpochMs, timeZone: timeZone)
+        let yearsToDelete = knownListeningEventYears.union(listeningEventsByYear.keys)
+
+        listeningEventsByYear.removeAll(keepingCapacity: false)
+        knownListeningEventYears.removeAll(keepingCapacity: false)
+        unloadedShardCountUpperBound.removeAll(keepingCapacity: false)
+        listeningStorageGeneration &+= 1
+
+        let clearedSnapshot = ListeningLegacySnapshotFile(
+            initialized: true,
+            snapshotYear: nowParts.year,
+            snapshotMonthKey: nowParts.monthKey,
+            snapshotTakenAt: nowEpochMs,
+            clearedByUser: true,
+            entries: []
+        )
+        legacySnapshot = clearedSnapshot
+
+        var urlsToDelete = yearsToDelete.map { fileURL(Self.listeningEventsFilename(forYear: $0)) }
+        urlsToDelete.append(fileURL("listening_events.json"))
+        let dirURL = baseDir
+        let snapshotURL = fileURL("listening_legacy_snapshot.json")
+        ioQueue.async {
+            let fm = FileManager.default
+            for url in urlsToDelete {
+                try? fm.removeItem(at: url)
+            }
+            if let filenames = try? fm.contentsOfDirectory(atPath: dirURL.path) {
+                for name in filenames where LibraryStore.parseListeningEventsShardYear(from: name) != nil {
+                    try? fm.removeItem(at: dirURL.appendingPathComponent(name))
+                }
+            }
+            if let data = try? JSONEncoder().encode(clearedSnapshot) {
+                try? data.write(to: snapshotURL, options: .atomic)
+            }
+        }
+
+        listeningEventsVersion &+= 1
+    }
+
+    func loadListeningReport(
+        period: ListeningReportPeriod,
+        nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        timeZone: TimeZone = .current
+    ) -> ListeningReport {
+        let targetYear = ListeningCalendarHelper.dateParts(fromEpochMs: nowEpochMs, timeZone: timeZone).year
+        let yearEvents = ensureShardLoadedSync(year: targetYear)
+        let legacyRecords = legacySnapshot.entries.map {
+            LegacyHistoryRecord(track: $0.track, playCount: $0.playCount, playedAt: $0.playedAt)
+        }
+        let knownTracks = historyEntries.map(\.track)
+        let totalPlaylistTracks = userPlaylists.reduce(0) { $0 + max($1.trackCount, 0) }
+        let completedDownloadsCount = downloads.filter { $0.status == .completed }.count
+        return ListeningReportBuilder.build(
+            period: period,
+            events: yearEvents,
+            legacyHistory: legacyRecords,
+            favorites: favorites,
+            playlistsCount: userPlaylists.count,
+            totalPlaylistTracksCount: totalPlaylistTracks,
+            downloadsCount: completedDownloadsCount,
+            nowEpochMs: nowEpochMs,
+            timeZone: timeZone,
+            legacySnapshotYear: legacySnapshot.initialized ? legacySnapshot.snapshotYear : nil,
+            legacySnapshotMonthKey: legacySnapshot.initialized ? legacySnapshot.snapshotMonthKey : nil,
+            knownTracks: knownTracks,
+            allowColdStartFavorites: !legacySnapshot.clearedByUser
+        )
+    }
+
+    func loadListeningReportAsync(
+        period: ListeningReportPeriod,
+        nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        timeZone: TimeZone = .current
+    ) async -> ListeningReport {
+        let targetYear = ListeningCalendarHelper.dateParts(fromEpochMs: nowEpochMs, timeZone: timeZone).year
+        let eventsSnapshot: [ListeningEvent]
+        if let cached = listeningEventsByYear[targetYear] {
+            eventsSnapshot = cached
+        } else if !knownListeningEventYears.contains(targetYear) {
+            eventsSnapshot = []
+        } else {
+            let shardURL = fileURL(Self.listeningEventsFilename(forYear: targetYear))
+            let queue = ioQueue
+            let generationBeforeDecode = listeningStorageGeneration
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                queue.async {
+                    cont.resume()
+                }
+            }
+            let decoded: [ListeningEvent] = await Task.detached(priority: .userInitiated) { () -> [ListeningEvent] in
+                guard let data = try? Data(contentsOf: shardURL),
+                      let parsed = try? JSONDecoder().decode([ListeningEvent].self, from: data) else {
+                    return []
+                }
+                return parsed
+            }.value
+
+            if listeningStorageGeneration != generationBeforeDecode {
+                if let liveCached = listeningEventsByYear[targetYear] {
+                    eventsSnapshot = liveCached
+                } else if knownListeningEventYears.contains(targetYear) {
+                    eventsSnapshot = ensureShardLoadedSync(year: targetYear)
+                } else {
+                    eventsSnapshot = []
+                }
+            } else if let liveCached = listeningEventsByYear[targetYear] {
+                eventsSnapshot = liveCached
+            } else {
+                listeningEventsByYear[targetYear] = decoded
+                unloadedShardCountUpperBound.removeValue(forKey: targetYear)
+                eventsSnapshot = decoded
+            }
+        }
+
+        let legacyRecords = legacySnapshot.entries.map {
+            LegacyHistoryRecord(track: $0.track, playCount: $0.playCount, playedAt: $0.playedAt)
+        }
+        let snapshotYear: Int? = legacySnapshot.initialized ? legacySnapshot.snapshotYear : nil
+        let snapshotMonthKey: String? = legacySnapshot.initialized ? legacySnapshot.snapshotMonthKey : nil
+        let allowColdStartFavorites = !legacySnapshot.clearedByUser
+        let knownTracks = historyEntries.map(\.track)
+        let favoritesSnapshot = favorites
+        let playlistsCount = userPlaylists.count
+        let totalPlaylistTracks = userPlaylists.reduce(0) { $0 + max($1.trackCount, 0) }
+        let completedDownloadsCount = downloads.filter { $0.status == .completed }.count
+
+        return await Task.detached(priority: .userInitiated) {
+            ListeningReportBuilder.build(
+                period: period,
+                events: eventsSnapshot,
+                legacyHistory: legacyRecords,
+                favorites: favoritesSnapshot,
+                playlistsCount: playlistsCount,
+                totalPlaylistTracksCount: totalPlaylistTracks,
+                downloadsCount: completedDownloadsCount,
+                nowEpochMs: nowEpochMs,
+                timeZone: timeZone,
+                legacySnapshotYear: snapshotYear,
+                legacySnapshotMonthKey: snapshotMonthKey,
+                knownTracks: knownTracks,
+                allowColdStartFavorites: allowColdStartFavorites
+            )
+        }.value
     }
 }

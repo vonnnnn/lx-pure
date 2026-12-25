@@ -17,9 +17,11 @@ struct SettingsView: View {
     let onToggleTranslation: (Bool) -> Void
     let onScanLocalMusic: () -> Void
     let onClearCache: () -> Void
+    var onClearListeningData: () -> Void = {}
     var onCheckUpdate: () -> Void = {}
 
     @Environment(\.lxPalette) private var lx
+    @State private var showClearListeningAlert = false
 
     private var readyCount: Int {
         sources.filter { $0.enabled && $0.status == .ready }.count
@@ -225,6 +227,31 @@ struct SettingsView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(cacheBytes <= 0)
+
+                    Divider().overlay(lx.hairline)
+
+                    Button {
+                        showClearListeningAlert = true
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("清空聆听记录")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundColor(lx.textPrimary)
+                                Text("清除所有聆听报告统计与历史快照，不影响收藏、歌单和最近播放")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(lx.textSecondary)
+                            }
+                            Spacer(minLength: 8)
+                            Text("清空")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(lx.danger)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 // 5. About
@@ -282,6 +309,14 @@ struct SettingsView: View {
         .background(lx.background)
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("清空聆听记录", isPresented: $showClearListeningAlert) {
+            Button("取消", role: .cancel) {}
+            Button("确认清空", role: .destructive) {
+                onClearListeningData()
+            }
+        } message: {
+            Text("将永久清除今日、本月及年度聆听报告的统计记录（不影响收藏、自建歌单与最近播放），此操作不可恢复。")
+        }
     }
 
     private func settingsGroup<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {

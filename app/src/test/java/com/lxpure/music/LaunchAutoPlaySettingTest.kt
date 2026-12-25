@@ -104,6 +104,7 @@ class LaunchAutoPlaySettingTest {
         override suspend fun getById(trackId: String): DownloadEntity? = records[trackId]
         override suspend fun getInProgressOnce(): List<DownloadEntity> = emptyList()
         override suspend fun getCompletedOnce(): List<DownloadEntity> = emptyList()
+        override suspend fun countCompletedOnce(): Int = 0
         override suspend fun upsert(entity: DownloadEntity) {
             records[entity.trackId] = entity
         }

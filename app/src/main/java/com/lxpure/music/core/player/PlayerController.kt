@@ -45,6 +45,8 @@ import com.lxpure.music.data.local.SettingsDataStore
 import com.lxpure.music.data.repository.LibraryRepository
 import com.lxpure.music.domain.model.AppSettings
 import com.lxpure.music.domain.model.AudioQuality
+import com.lxpure.music.domain.model.ListeningEvent
+import com.lxpure.music.domain.model.ListeningSessionTracker
 import com.lxpure.music.domain.model.ParsedLyrics
 import com.lxpure.music.domain.model.PlaybackQueueSource
 import com.lxpure.music.domain.model.RepeatMode
@@ -208,6 +210,19 @@ class PlayerController private constructor(
         private const val STABLE_PLAYBACK_RESET_DELTA_MS = 8_000L
         private const val CURSOR_PERSIST_INTERVAL_MS = 10_000L
 
+        internal fun resolveActiveTrackDurationOrLastPos(
+            controllerDurationMs: Long?,
+            progressDurationMs: Long,
+            stateDurationMs: Long,
+            trackMetadataDurationMs: Long?,
+            progressPositionMs: Long
+        ): Long? =
+            controllerDurationMs?.takeIf { it > 0L }
+                ?: progressDurationMs.takeIf { it > 0L }
+                ?: stateDurationMs.takeIf { it > 0L }
+                ?: trackMetadataDurationMs?.takeIf { it > 0L }
+                ?: progressPositionMs.takeIf { it > 0L }
+
         internal fun buildStreamCacheKey(
             trackId: String,
             resolvedTrackId: String?,
@@ -256,6 +271,7 @@ class PlayerController private constructor(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+    private val durableListeningPersistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val sessionPersistDispatcher = Dispatchers.IO.limitedParallelism(1)
@@ -270,6 +286,7 @@ class PlayerController private constructor(
     val events: SharedFlow<PlayerUiEvent> = _events.asSharedFlow()
 
     private val queueNavigator = QueueNavigator()
+    private val listeningTracker = ListeningSessionTracker()
     private var lastPublishedCommandSignature: Int = -1
 
     private var mediaController: MediaController? = null
@@ -618,6 +635,7 @@ class PlayerController private constructor(
      * Non-blocking cursor flush for lightweight lifecycle transitions (e.g. Activity.onPause).
      */
     fun persistSnapshotAsync() {
+        checkpointListeningSessionAsync()
         val snapshot = _state.value
         if (snapshot.currentTrack == null) return
         val (pos, dur) = resolveLivePositionAndDuration(snapshot)
@@ -625,11 +643,114 @@ class PlayerController private constructor(
         persistCursorAsync(force = true, livePosOverride = pos, liveDurOverride = dur)
     }
 
+    private fun currentActivePlayerPositionOrNull(): Long? =
+        mediaController?.takeIf {
+            it.isConnected &&
+                !isAwaitingMediaLoad &&
+                it.currentMediaItem?.mediaId == activeExpectedMediaId
+        }?.currentPosition?.coerceAtLeast(0L)
+
+    private fun resolvedActiveTrackDurationOrLastPos(): Long? =
+        resolveActiveTrackDurationOrLastPos(
+            controllerDurationMs = mediaController?.takeIf {
+                it.isConnected &&
+                    !isAwaitingMediaLoad &&
+                    it.currentMediaItem?.mediaId == activeExpectedMediaId
+            }?.duration,
+            progressDurationMs = _progress.value.durationMs,
+            stateDurationMs = _state.value.durationMs,
+            trackMetadataDurationMs = _state.value.currentTrack?.durationMs,
+            progressPositionMs = _progress.value.positionMs
+        )
+
+    private fun recordListeningEventAsync(event: ListeningEvent) {
+        if (skipInitSideEffects) return
+        durableListeningPersistScope.launch {
+            runCatching {
+                withContext(NonCancellable) {
+                    libraryRepository.recordListeningEvent(event)
+                }
+            }
+        }
+    }
+
+    private fun anchorActiveListeningSessionIfPlaying(
+        track: Track?,
+        controller: MediaController?,
+        positionMs: Long? = null
+    ) {
+        if (track == null || controller == null || !controller.isConnected || !controller.isPlaying) return
+        if (isAwaitingMediaLoad || controller.currentMediaItem?.mediaId != activeExpectedMediaId) return
+        val rawDur = controller.duration
+        val ledgerTrack = if (rawDur > 0L && rawDur != track.durationMs) track.copy(durationMs = rawDur) else track
+        val pos = (positionMs ?: controller.currentPosition).coerceAtLeast(0L)
+        val settled = listeningTracker.onPlayingTick(
+            track = ledgerTrack,
+            nowMonotonicMs = elapsedRealtimeMs(),
+            nowEpochMs = System.currentTimeMillis(),
+            positionMs = pos
+        )
+        if (settled != null) {
+            recordListeningEventAsync(settled)
+        }
+    }
+
+    fun discardActiveListeningSession() {
+        listeningTracker.discardActiveSession()
+    }
+
+    private fun flushListeningSessionAsync(
+        nowEpochMs: Long = System.currentTimeMillis(),
+        finalPositionMs: Long? = currentActivePlayerPositionOrNull()
+    ) {
+        val settled = listeningTracker.flush(
+            nowEpochMs = nowEpochMs,
+            nowMonotonicMs = elapsedRealtimeMs(),
+            finalPositionMs = finalPositionMs
+        )
+        if (settled != null) {
+            recordListeningEventAsync(settled)
+        }
+    }
+
+    private fun checkpointListeningSessionAsync() {
+        val checkpoint = listeningTracker.checkpointIfEffective(
+            nowMonotonicMs = elapsedRealtimeMs(),
+            currentPositionMs = currentActivePlayerPositionOrNull()
+        )
+        if (checkpoint != null) {
+            recordListeningEventAsync(checkpoint)
+        }
+    }
+
+    /**
+     * Non-destructively checkpoints the active listening session into the local ledger if it has
+     * crossed the effective listen threshold, awaiting persistence so UI reports immediately
+     * reflect a song that is still playing.
+     */
+    suspend fun checkpointListeningSessionNow() {
+        val checkpoint = listeningTracker.checkpointIfEffective(
+            nowMonotonicMs = elapsedRealtimeMs(),
+            currentPositionMs = currentActivePlayerPositionOrNull()
+        ) ?: return
+        if (skipInitSideEffects) return
+        try {
+            withContext(NonCancellable) {
+                libraryRepository.recordListeningEvent(checkpoint, notifyVersion = false)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Non-fatal: report still loads persisted ledger
+        }
+    }
+
     /**
      * Synchronously flushes the tiny playback cursor when the app is stopped, swiped away,
      * or destroyed so the latest second is never lost.
      */
     fun persistSnapshotNow() {
+        checkpointListeningSessionAsync()
         val snapshot = _state.value
         val track = snapshot.currentTrack ?: return
         val (pos, dur) = resolveLivePositionAndDuration(snapshot)
@@ -924,6 +1045,7 @@ class PlayerController private constructor(
      * while an async track transition or error recovery is in progress.
      */
     fun onExternalPauseRequested() {
+        listeningTracker.onPaused(elapsedRealtimeMs(), currentActivePlayerPositionOrNull())
         isErrorRecoverySuppressed = true
         clearPendingNetworkRecovery()
         cancelBufferingWatchdog()
@@ -1361,7 +1483,10 @@ class PlayerController private constructor(
                         isBuffering = if (isPlaying) false else (controller.playbackState == Player.STATE_BUFFERING && controller.playWhenReady)
                     )
                 }
-                if (!isPlaying) {
+                if (isPlaying) {
+                    anchorActiveListeningSessionIfPlaying(_state.value.currentTrack, controller)
+                } else {
+                    listeningTracker.onPaused(elapsedRealtimeMs(), currentActivePlayerPositionOrNull())
                     val (pos, _) = resolveLivePositionAndDuration(_state.value)
                     pendingResumePositionMs = pos
                     persistCursorAsync(force = true)
@@ -1506,6 +1631,7 @@ class PlayerController private constructor(
                         if (controller.mediaItemCount > 1 && controller.currentMediaItemIndex > 0) {
                             runCatching { controller.removeMediaItems(0, controller.currentMediaItemIndex) }
                         }
+                        flushListeningSessionAsync(finalPositionMs = resolvedActiveTrackDurationOrLastPos())
                         cancelManualSwitch(clearLock = true)
                         activeExpectedMediaId = matchedTrack.id
                         isRecoveringError = false
@@ -1547,6 +1673,7 @@ class PlayerController private constructor(
                                 isLoadingLyrics = true
                             ).withNavCapabilities()
                         }
+                        anchorActiveListeningSessionIfPlaying(matchedTrack, controller, positionMs = curPos)
                         val rawDur = controller.duration
                         if (rawDur > 0L && maybeRecoverFromSuspectedPreviewDuration(controller, rawDur)) {
                             if (_state.value.currentTrack?.id == matchedTrack.id) {
@@ -1675,6 +1802,15 @@ class PlayerController private constructor(
                     Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT -> {
                         if (controller.currentMediaItem?.mediaId == activeExpectedMediaId) {
                             val clamped = newPosition.positionMs.coerceAtLeast(0L)
+                            if (oldPosition.mediaItem?.mediaId == activeExpectedMediaId &&
+                                newPosition.mediaItem?.mediaId == activeExpectedMediaId
+                            ) {
+                                listeningTracker.onSeeked(
+                                    oldPositionMs = oldPosition.positionMs,
+                                    newPositionMs = clamped,
+                                    nowMonotonicMs = elapsedRealtimeMs()
+                                )
+                            }
                             pendingResumePositionMs = clamped
                             val dur = _progress.value.durationMs.takeIf { it > 0L } ?: _state.value.durationMs
                             _progress.update { it.copy(positionMs = clamped) }
@@ -1692,6 +1828,14 @@ class PlayerController private constructor(
                             if (maybeRecoverFromPrematureTruncatedEof(controller, endedPos)) {
                                 return
                             }
+                            flushListeningSessionAsync(
+                                finalPositionMs = endedPos.takeIf { it > 0L } ?: resolvedActiveTrackDurationOrLastPos()
+                            )
+                            anchorActiveListeningSessionIfPlaying(
+                                track = _state.value.currentTrack,
+                                controller = controller,
+                                positionMs = newPosition.positionMs.coerceAtLeast(0L)
+                            )
                         }
                         lastRecoveryStartPositionMs = 0L
                         pendingResumePositionMs = 0L
@@ -2263,6 +2407,9 @@ class PlayerController private constructor(
             )
         }
         if (player is MediaController) {
+            if (livePlaying) {
+                anchorActiveListeningSessionIfPlaying(_state.value.currentTrack, player, positionMs = curPos)
+            }
             syncBufferingWatchdog(player)
         }
         return true
@@ -2279,6 +2426,7 @@ class PlayerController private constructor(
         preloadAttemptedForTrackId = null
         if (validIdx < 0) return
 
+        flushListeningSessionAsync(finalPositionMs = resolvedActiveTrackDurationOrLastPos())
         cancelManualSwitch(clearLock = true)
         activeExpectedMediaId = next.track.id
         isRecoveringError = false
@@ -2332,6 +2480,7 @@ class PlayerController private constructor(
                 isLoadingLyrics = true
             ).withNavCapabilities()
         }
+        anchorActiveListeningSessionIfPlaying(next.track, controller, positionMs = curPos)
 
         val rawDur = if (playerOnNextTrack) controller.duration else C.TIME_UNSET
         if (playerOnNextTrack && rawDur > 0L && maybeRecoverFromSuspectedPreviewDuration(controller, rawDur)) {
@@ -2394,6 +2543,7 @@ class PlayerController private constructor(
             // Avoid cancelling and restarting an identical in-flight stream resolution on rapid double-taps
             return
         }
+        flushListeningSessionAsync()
         pendingQualityOverride = null
         cancelManualSwitch(clearLock = true)
         clearPreloadedNext(removeFromPlayer = true)
@@ -2416,6 +2566,7 @@ class PlayerController private constructor(
     fun selectQueueIndex(index: Int) {
         val st = _state.value
         if (index !in st.queue.indices) return
+        flushListeningSessionAsync()
         hasUserInitiatedPlayback = true
         hasHandledLaunchAutoPlay = true
         clearPendingNetworkRecovery()
@@ -2438,6 +2589,7 @@ class PlayerController private constructor(
     }
 
     fun playSingle(track: Track, queueSource: PlaybackQueueSource? = null) {
+        flushListeningSessionAsync()
         hasUserInitiatedPlayback = true
         hasHandledLaunchAutoPlay = true
         clearPendingNetworkRecovery()
@@ -2539,6 +2691,7 @@ class PlayerController private constructor(
         queue.removeAt(index)
         when {
             queue.isEmpty() -> {
+                flushListeningSessionAsync()
                 queueNavigator.reset()
                 clearPendingNetworkRecovery()
                 cancelBufferingWatchdog()
@@ -2598,6 +2751,7 @@ class PlayerController private constructor(
                 persistQueueAndCursorAsync()
             }
             index == cur -> {
+                flushListeningSessionAsync()
                 clearPendingNetworkRecovery()
                 cancelBufferingWatchdog()
                 cancelManualSwitch(clearLock = true)
@@ -2654,6 +2808,7 @@ class PlayerController private constructor(
     }
 
     fun clearQueue() {
+        flushListeningSessionAsync()
         hasUserInitiatedPlayback = true
         hasHandledLaunchAutoPlay = true
         allowAutoSkipForCurrentLoad = true
@@ -2827,6 +2982,9 @@ class PlayerController private constructor(
                 ctrl.getMediaItemAt(nextPlayerIndex).mediaId == readyNext.track.id &&
                 ctrl.isCommandAvailable(Player.COMMAND_SEEK_TO_MEDIA_ITEM)
             if (hasPreloadedInPlayer) {
+                if (!isAutoAdvance) {
+                    flushListeningSessionAsync(finalPositionMs = currentActivePlayerPositionOrNull())
+                }
                 preloadJob?.cancel()
                 preloadJob = null
                 recoveryDelayJob?.cancel()
@@ -2844,6 +3002,7 @@ class PlayerController private constructor(
                 return
             }
 
+            flushListeningSessionAsync()
             queueNavigator.onPromotedPreloadedNext(st.queue.size, readyNext.nextIndex, st.repeatMode)
             clearPreloadedNext(removeFromPlayer = false)
             cancelManualSwitch(clearLock = true)
@@ -2980,6 +3139,7 @@ class PlayerController private constructor(
         val st = _state.value
         val curIdx = st.currentIndex
         if (curIdx !in st.queue.indices) return
+        flushListeningSessionAsync()
         val (_, curDur) = resolveLivePositionAndDuration(st)
         val alreadyLoadingFromStart = isAwaitingMediaLoad && !isRecoveringError && pendingResumePositionMs == 0L
         pendingResumePositionMs = 0L
@@ -3034,12 +3194,16 @@ class PlayerController private constructor(
                     isBuffering = shouldPlay && ctrl.playbackState == Player.STATE_BUFFERING && !livePlaying
                 ).withNavCapabilities()
             }
+            if (shouldPlay && (livePlaying || ctrl.isPlaying)) {
+                anchorActiveListeningSessionIfPlaying(st.currentTrack, ctrl, positionMs = 0L)
+            }
             persistCursorAsync(force = true, livePosOverride = 0L, liveDurOverride = curDur)
         }
         if (!message.isNullOrBlank()) emitMessage(message)
     }
 
     private fun stopAtQueueEnd(message: String?) {
+        flushListeningSessionAsync()
         clearPendingNetworkRecovery()
         cancelBufferingWatchdog()
         cancelManualSwitch(clearLock = true)
@@ -3336,6 +3500,10 @@ class PlayerController private constructor(
     }
 
     private fun handleTrackEnded() {
+        flushListeningSessionAsync(
+            finalPositionMs = currentActivePlayerPositionOrNull()?.takeIf { it > 0L }
+                ?: resolvedActiveTrackDurationOrLastPos()
+        )
         val st = _state.value
         if (st.queue.isEmpty()) return
         nextInternal(isAutoAdvance = true)
@@ -3557,6 +3725,7 @@ class PlayerController private constructor(
         val previousMediaId = activeExpectedMediaId
         val previousActiveSourceId = activeStreamSourceId
         if (!isRuntimeFallbackRetry && previousMediaId != null && previousMediaId != track.id) {
+            flushListeningSessionAsync()
             lockedSourceIdForCurrentTrack = null
             activeResolvedTrack = null
         }
@@ -4059,11 +4228,15 @@ class PlayerController private constructor(
                             durationMs = dur
                         )
                     }
+                    if (livePlaying) {
+                        anchorActiveListeningSessionIfPlaying(track, controller, positionMs = startPositionMs)
+                    }
                 }
                 controller.isPlaying -> {
                     hasEnteredReadyForActiveMedia = true
                     clearFgsHandoffGuard(refreshNotification = false)
                     _state.update { it.copy(isPlaying = true, isBuffering = false) }
+                    anchorActiveListeningSessionIfPlaying(track, controller, positionMs = startPositionMs)
                 }
             }
         }
@@ -4260,6 +4433,22 @@ class PlayerController private constructor(
                         // inside ExoPlayer (0 wasted data if skipped early, never enters STATE_ENDED)
                         val st = _state.value
                         val curTrack = st.currentTrack
+                        if (ctrl.isPlaying && curTrack != null && curTrack.id == activeExpectedMediaId) {
+                            val ledgerTrack = if (dur > 0L && dur != curTrack.durationMs) {
+                                curTrack.copy(durationMs = dur)
+                            } else {
+                                curTrack
+                            }
+                            val settled = listeningTracker.onPlayingTick(
+                                track = ledgerTrack,
+                                nowMonotonicMs = elapsedRealtimeMs(),
+                                nowEpochMs = System.currentTimeMillis(),
+                                positionMs = pos
+                            )
+                            if (settled != null) {
+                                recordListeningEventAsync(settled)
+                            }
+                        }
                         if (curTrack != null &&
                             st.repeatMode != RepeatMode.SINGLE_LOOP &&
                             st.queue.size > 1 &&

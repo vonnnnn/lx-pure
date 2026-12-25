@@ -179,6 +179,7 @@ final class PlayerController: ObservableObject {
     private var lastPersistedSliceStart: Int = -1
     private var lastPersistedSliceCount: Int = 0
     private var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
+    private var listeningTracker = ListeningSessionTracker()
 
     init(
         networkAdvisor: NetworkQualityAdvisor,
@@ -426,6 +427,7 @@ final class PlayerController: ObservableObject {
     }
 
     func persistSnapshotNow(synchronous: Bool = true) {
+        checkpointListeningSessionIfEffective()
         guard state.currentTrack != nil else {
             if synchronous {
                 playbackSessionStore.flush()
@@ -443,6 +445,69 @@ final class PlayerController: ObservableObject {
             }
         }
         persistCursor(force: true, synchronous: synchronous)
+    }
+
+    private func currentLedgerPositionMs() -> Int64? {
+        if player.currentItem != nil, resolveTask == nil, state.currentTrack != nil {
+            let secs = player.currentTime().seconds
+            if secs.isFinite && secs >= 0 {
+                return Int64(secs * 1000.0)
+            }
+        }
+        return progress.positionMs > 0 ? progress.positionMs : nil
+    }
+
+    func checkpointListeningSessionIfEffective(
+        nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        notifyVersion: Bool = true
+    ) {
+        if let snapshot = listeningTracker.checkpointIfEffective(
+            nowEpochMs: nowEpochMs,
+            nowMonotonicMs: monotonicNowMs(),
+            currentPositionMs: currentLedgerPositionMs()
+        ) {
+            libraryStore.recordListeningEvent(snapshot, notifyVersion: notifyVersion)
+        }
+    }
+
+    func discardActiveListeningSession() {
+        listeningTracker.discardActiveSession()
+    }
+
+    private func trackWithResolvedDuration(_ track: Track, resolvedDurationMs: Int64) -> Track {
+        guard track.durationMs <= 0 && resolvedDurationMs > 0 else { return track }
+        return Track(
+            id: track.id,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            source: track.source,
+            songmid: track.songmid,
+            durationMs: resolvedDurationMs,
+            coverUrl: track.coverUrl,
+            albumId: track.albumId,
+            albumMid: track.albumMid,
+            hash: track.hash,
+            strMediaMid: track.strMediaMid,
+            songId: track.songId,
+            qualities: track.qualities,
+            localUri: track.localUri,
+            cachedFilePath: track.cachedFilePath,
+            artistNames: track.artistNames
+        )
+    }
+
+    private func flushListeningSession(
+        nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        finalPositionMs: Int64? = nil
+    ) {
+        if let settled = listeningTracker.flush(
+            nowEpochMs: nowEpochMs,
+            nowMonotonicMs: monotonicNowMs(),
+            finalPositionMs: finalPositionMs ?? currentLedgerPositionMs()
+        ) {
+            libraryStore.recordListeningEvent(settled)
+        }
     }
 
     private func cancelManualSwitch() {
@@ -554,6 +619,7 @@ final class PlayerController: ObservableObject {
             // Avoid cancelling and restarting an identical in-flight stream resolution on rapid double-taps
             return
         }
+        flushListeningSession()
         cancelManualSwitch()
         resetTrackSourceLock()
         autoSkippedTrackIndices.removeAll()
@@ -574,6 +640,7 @@ final class PlayerController: ObservableObject {
 
     func selectQueueIndex(_ index: Int) {
         guard index >= 0 && index < state.queue.count else { return }
+        flushListeningSession()
         pendingNetworkRecovery = nil
         hasUserInitiatedPlayback = true
         hasHandledLaunchAutoPlay = true
@@ -687,6 +754,7 @@ final class PlayerController: ObservableObject {
             syncNavigationCapabilities()
             persistQueueAndCursor()
         } else if removingCurrent {
+            flushListeningSession()
             cancelManualSwitch()
             resetTrackSourceLock()
             let nextIdx = min(index, state.queue.count - 1)
@@ -724,6 +792,10 @@ final class PlayerController: ObservableObject {
     }
 
     func pause() {
+        listeningTracker.onPaused(
+            nowMonotonicMs: monotonicNowMs(),
+            positionMs: currentLedgerPositionMs()
+        )
         pendingNetworkRecovery = nil
         cancelManualSwitch()
         wantsPlayback = false
@@ -818,6 +890,12 @@ final class PlayerController: ObservableObject {
 
     func seek(to positionMs: Int64) {
         let clamped = max(positionMs, 0)
+        let oldPos = currentLedgerPositionMs()
+        listeningTracker.onSeeked(
+            oldPositionMs: oldPos,
+            newPositionMs: clamped,
+            nowMonotonicMs: monotonicNowMs()
+        )
         progress.positionMs = clamped
         state.positionMs = clamped
         pendingResumePositionMs = clamped
@@ -892,6 +970,7 @@ final class PlayerController: ObservableObject {
            preloaded.track.id == state.queue[preloaded.nextIndex].id,
            (!preloaded.isRemote || Date().timeIntervalSince(preloaded.createdAt) <= Self.preloadMaxAgeSec) {
             let preloadedAsset = preloaded.prebuiltAsset
+            flushListeningSession()
             queueNavigator.onPromotedPreloadedNext(
                 queueSize: state.queue.count,
                 promotedIndex: preloaded.nextIndex,
@@ -951,6 +1030,7 @@ final class PlayerController: ObservableObject {
         )
         switch outcome {
         case .switchTo(let nextIdx):
+            flushListeningSession()
             cancelManualSwitch()
             resetTrackSourceLock()
             pendingQualityOverride = nil
@@ -985,6 +1065,7 @@ final class PlayerController: ObservableObject {
         )
         switch outcome {
         case .switchTo(let prevIdx):
+            flushListeningSession()
             cancelManualSwitch()
             resetTrackSourceLock()
             autoSkippedTrackIndices.removeAll()
@@ -1010,6 +1091,7 @@ final class PlayerController: ObservableObject {
 
     private func restartCurrentTrack(forcePlay: Bool, message: String?) {
         guard state.currentTrack != nil else { return }
+        flushListeningSession()
         pendingNetworkRecovery = nil
         cancelManualSwitch()
         let alreadyLoadingFromStart = resolveTask != nil &&
@@ -1112,6 +1194,7 @@ final class PlayerController: ObservableObject {
     }
 
     private func stopAtQueueEnd(message: String?) {
+        flushListeningSession()
         pendingNetworkRecovery = nil
         cancelManualSwitch()
         resetTrackSourceLock()
@@ -2845,6 +2928,10 @@ final class PlayerController: ObservableObject {
             )
             return
         }
+        let finalEndedPosMs: Int64 = livePosMs > 0
+            ? livePosMs
+            : (playerDurMs > 0 ? playerDurMs : max(state.currentTrack?.durationMs ?? 0, 0))
+        flushListeningSession(finalPositionMs: finalEndedPosMs)
         next(isAutoAdvance: true)
     }
 
@@ -2854,9 +2941,11 @@ final class PlayerController: ObservableObject {
                 guard let self else { return }
                 switch self.player.timeControlStatus {
                 case .playing:
+                    var resolvedItemDurMs: Int64 = 0
                     if let curItem = self.player.currentItem,
                        curItem.duration.seconds.isFinite && curItem.duration.seconds > 0 {
                         let resolvedDur = Int64(curItem.duration.seconds * 1000.0)
+                        resolvedItemDurMs = resolvedDur
                         if self.maybeRecoverFromSuspectedPreviewDuration(item: curItem, actualDurationMs: resolvedDur) {
                             return
                         }
@@ -2869,6 +2958,20 @@ final class PlayerController: ObservableObject {
                     self.state.isBuffering = false
                     self.autoSkippedTrackIndices.removeAll()
                     self.startPendingBackgroundCacheIfNeeded()
+                    if let curTrack = self.state.currentTrack {
+                        let trackedTrack = self.trackWithResolvedDuration(
+                            curTrack,
+                            resolvedDurationMs: resolvedItemDurMs
+                        )
+                        if let settled = self.listeningTracker.onPlayingTick(
+                            track: trackedTrack,
+                            nowMonotonicMs: self.monotonicNowMs(),
+                            nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
+                            positionMs: self.currentLedgerPositionMs()
+                        ) {
+                            self.libraryStore.recordListeningEvent(settled)
+                        }
+                    }
                 case .waitingToPlayAtSpecifiedRate:
                     if self.player.currentItem != nil {
                         self.state.isBuffering = true
@@ -2887,6 +2990,10 @@ final class PlayerController: ObservableObject {
                         self.isRestartingForPlay ||
                         (self.pendingInitialSeekMs != nil && self.state.isPlaying)
                     if !isTransitioningToPlay {
+                        self.listeningTracker.onPaused(
+                            nowMonotonicMs: self.monotonicNowMs(),
+                            positionMs: self.currentLedgerPositionMs()
+                        )
                         self.state.isPlaying = false
                         self.pendingResumePositionMs = self.progress.positionMs
                     }
@@ -2960,6 +3067,20 @@ final class PlayerController: ObservableObject {
                 let lyricText = self.currentLyricText(at: nextPos)
                 if lyricText != self.lastNowPlayingLyricText {
                     self.updateNowPlayingInfo()
+                }
+                if self.player.timeControlStatus == .playing, let curTrack = self.state.currentTrack {
+                    let trackedTrack = self.trackWithResolvedDuration(
+                        curTrack,
+                        resolvedDurationMs: nextDur
+                    )
+                    if let settled = self.listeningTracker.onPlayingTick(
+                        track: trackedTrack,
+                        nowMonotonicMs: self.monotonicNowMs(),
+                        nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
+                        positionMs: nextPos
+                    ) {
+                        self.libraryStore.recordListeningEvent(settled)
+                    }
                 }
                 self.maybePreloadNextTrack()
             }
@@ -3221,6 +3342,7 @@ final class PlayerController: ObservableObject {
     }
 
     private func stopAndReset() {
+        flushListeningSession()
         pendingNetworkRecovery = nil
         cancelManualSwitch()
         resetTrackSourceLock()

@@ -7,6 +7,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.lxpure.music.domain.model.AudioQuality
 import com.lxpure.music.domain.model.DownloadStatus
+import com.lxpure.music.domain.model.ListeningEvent
 import com.lxpure.music.domain.model.Track
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -125,4 +126,85 @@ data class DownloadEntity(
 data class SearchHistoryEntity(
     @PrimaryKey val query: String,
     val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "listening_events",
+    indices = [
+        Index(value = ["year"]),
+        Index(value = ["monthKey"]),
+        Index(value = ["dayKey"])
+    ]
+)
+data class ListeningEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val coverUrl: String? = null,
+    val sourceCode: String,
+    val durationMs: Long,
+    val listenedMs: Long,
+    val startedAt: Long,
+    val dayKey: String,
+    val monthKey: String,
+    val year: Int,
+    val hourOfDay: Int
+) {
+    fun toDomain(): ListeningEvent = ListeningEvent(
+        id = id,
+        trackId = trackId,
+        title = title,
+        artist = artist,
+        album = album,
+        coverUrl = coverUrl,
+        sourceCode = sourceCode,
+        durationMs = durationMs,
+        listenedMs = listenedMs,
+        startedAt = startedAt,
+        dayKey = dayKey,
+        monthKey = monthKey,
+        year = year,
+        hourOfDay = hourOfDay
+    )
+
+    companion object {
+        fun fromDomain(event: ListeningEvent): ListeningEventEntity = ListeningEventEntity(
+            id = event.id,
+            trackId = event.trackId,
+            title = event.title,
+            artist = event.artist,
+            album = event.album,
+            coverUrl = event.coverUrl,
+            sourceCode = event.sourceCode,
+            durationMs = event.durationMs,
+            listenedMs = event.listenedMs,
+            startedAt = event.startedAt,
+            dayKey = event.dayKey,
+            monthKey = event.monthKey,
+            year = event.year,
+            hourOfDay = event.hourOfDay
+        )
+    }
+}
+
+@Entity(tableName = "listening_legacy_snapshot")
+data class ListeningLegacySnapshotEntity(
+    @PrimaryKey val trackId: String,
+    val trackJson: String,
+    val playCount: Int,
+    val playedAt: Long
+) {
+    fun toTrackOrNull(): Track? = decodeTrackOrNull(trackJson, "listening_legacy_snapshot/$trackId")
+}
+
+@Entity(tableName = "listening_snapshot_meta")
+data class ListeningSnapshotMetaEntity(
+    @PrimaryKey val id: Int = 1,
+    val initialized: Boolean,
+    val snapshotYear: Int,
+    val snapshotMonthKey: String,
+    val snapshotTakenAt: Long,
+    val clearedByUser: Boolean = false
 )
