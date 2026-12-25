@@ -133,6 +133,7 @@ final class PlayerController: ObservableObject {
     private var lyricTask: Task<Void, Never>?
     private var paletteTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
+    private var lyricBoundaryTask: Task<Void, Never>?
 
     private var activeLoadToken = UUID()
     private var manualSwitchToken = UUID()
@@ -3312,6 +3313,37 @@ final class PlayerController: ObservableObject {
         return text.isEmpty ? nil : text
     }
 
+    /// The periodic time observer only ticks every 0.4s, so checking the lyric
+    /// line there makes the island / lock screen (and the in-app highlight,
+    /// which reads progress.positionMs) lag the sung line by up to 0.4s.
+    /// Schedule a one-shot wake-up exactly at the next lyric boundary instead.
+    /// activeIndex(at:) activates a line 120ms early, so the effective
+    /// boundary is timeMs - 120, matching the in-app highlight.
+    private func scheduleLyricBoundaryUpdate() {
+        lyricBoundaryTask?.cancel()
+        lyricBoundaryTask = nil
+        guard player.timeControlStatus == .playing,
+              player.currentItem != nil,
+              pendingInitialSeekMs == nil,
+              !isSeeking,
+              !state.lyrics.lines.isEmpty else { return }
+        let liveSec = player.currentTime().seconds
+        let positionMs = (liveSec.isFinite && liveSec >= 0)
+            ? Int64(liveSec * 1000.0)
+            : progress.positionMs
+        guard let nextLine = state.lyrics.lines.first(where: { $0.timeMs - 120 > positionMs }) else { return }
+        let delayMs = max(nextLine.timeMs - 120 - positionMs, 1)
+        lyricBoundaryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+            guard let self, !Task.isCancelled else { return }
+            let firedSec = self.player.currentTime().seconds
+            if firedSec.isFinite && firedSec >= 0 {
+                self.progress.positionMs = Int64(firedSec * 1000.0)
+            }
+            self.updateNowPlayingInfo()
+        }
+    }
+
     private func updateNowPlayingInfo() {
         guard let track = state.currentTrack else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -3339,6 +3371,7 @@ final class PlayerController: ObservableObject {
         }
         lastNowPlayingLyricText = currentLyricText(at: Int64(elapsedSec * 1000.0))
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        scheduleLyricBoundaryUpdate()
     }
 
     private func stopAndReset() {
