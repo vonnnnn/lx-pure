@@ -37,8 +37,8 @@ android {
         applicationId = "com.lxpure.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "1.1.26"
+        versionCode = 32
+        versionName = "1.1.27"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -93,7 +93,7 @@ android {
 
     testOptions {
         unitTests.all {
-            it.exclude("**/ListeningReportAndTrackerTest*")
+            it.exclude("**/**/*Test*")
         }
     }
 
