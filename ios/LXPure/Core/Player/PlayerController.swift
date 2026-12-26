@@ -33,6 +33,9 @@ struct PlayerState: Equatable {
     var activeStreamSourceId: String? = nil
     var lyrics: ParsedLyrics = ParsedLyrics()
     var isLoadingLyrics: Bool = false
+    /// Per-track manual lyric calibration (ms). Positive = lyrics show earlier
+    /// (fixes lyrics lagging the sung line, e.g. audio/lyric version mismatch).
+    var lyricOffsetMs: Int64 = 0
     var ambientPalette: AmbientPalette = .default
     var sleepTimerRemainingMs: Int64? = nil
     var canSkipPrevious: Bool = false
@@ -44,7 +47,7 @@ struct PlayerState: Equatable {
     }
 
     var activeLyricIndex: Int {
-        lyrics.activeIndex(at: positionMs)
+        lyrics.activeIndex(at: positionMs + lyricOffsetMs)
     }
 }
 
@@ -2810,7 +2813,21 @@ final class PlayerController: ObservableObject {
         loadLyricsAsync(for: track, resolvedTrack: resolvedTrack)
     }
 
+    /// Manual lyric offset calibration, persisted per track.
+    func adjustLyricOffset(by deltaMs: Int64) {
+        guard let track = state.currentTrack else { return }
+        let next = min(max(state.lyricOffsetMs + deltaMs, -15_000), 15_000)
+        state.lyricOffsetMs = next
+        var dict = UserDefaults.standard.dictionary(forKey: "lx.lyricOffsets") as? [String: Int] ?? [:]
+        if next == 0 { dict.removeValue(forKey: track.id) } else { dict[track.id] = Int(next) }
+        UserDefaults.standard.set(dict, forKey: "lx.lyricOffsets")
+        lastNowPlayingLyricText = nil
+        updateNowPlayingInfo()
+    }
+
     private func loadLyricsAsync(for track: Track, resolvedTrack: Track? = nil) {
+        let saved = (UserDefaults.standard.dictionary(forKey: "lx.lyricOffsets") as? [String: Int])?[track.id] ?? 0
+        state.lyricOffsetMs = Int64(saved)
         lyricTask?.cancel()
         let token = UUID()
         activeLyricToken = token
@@ -3419,7 +3436,7 @@ final class PlayerController: ObservableObject {
     }
 
     private func currentLyricText(at positionMs: Int64) -> String? {
-        let idx = state.lyrics.activeIndex(at: positionMs)
+        let idx = state.lyrics.activeIndex(at: positionMs + state.lyricOffsetMs)
         guard idx >= 0, idx < state.lyrics.lines.count else { return nil }
         let text = state.lyrics.lines[idx].text.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
@@ -3478,8 +3495,8 @@ final class PlayerController: ObservableObject {
         let positionMs = (liveSec.isFinite && liveSec >= 0)
             ? Int64(liveSec * 1000.0)
             : progress.positionMs
-        guard let nextLine = state.lyrics.lines.first(where: { $0.timeMs - 120 > positionMs }) else { return }
-        let delayMs = max(nextLine.timeMs - 120 - positionMs, 1)
+        guard let nextLine = state.lyrics.lines.first(where: { $0.timeMs - 120 - state.lyricOffsetMs > positionMs }) else { return }
+        let delayMs = max(nextLine.timeMs - 120 - state.lyricOffsetMs - positionMs, 1)
         lyricBoundaryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
             guard let self, !Task.isCancelled else { return }

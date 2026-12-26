@@ -311,6 +311,12 @@ final class MusicAggregator: Sendable {
 
         for cand in crossPlatformCandidates {
             if Task.isCancelled { return ParsedLyrics() }
+            // Different-duration version (intro/outro edit) drifts lyrics by
+            // seconds; only accept cross-platform lyrics from a matching cut.
+            if track.durationMs > 0, cand.durationMs > 0,
+               abs(track.durationMs - cand.durationMs) > 3_000 {
+                continue
+            }
             guard let key = Self.lyricAttemptKey(for: cand),
                   attemptedKeys.insert(key).inserted else {
                 continue
@@ -348,13 +354,13 @@ final class MusicAggregator: Sendable {
         let wyMatches = wyCandidates.filter { cand in
             guard let key = Self.lyricAttemptKey(for: cand),
                   !attemptedKeys.contains(key) else { return false }
-            return Self.isTrackMatch(track, cand, maxDurationDiffMs: 10_000)
+            return Self.isTrackMatch(track, cand, maxDurationDiffMs: 3_000)
         }.prefix(2)
 
         let txMatches = txCandidates.filter { cand in
             guard let key = Self.lyricAttemptKey(for: cand),
                   !attemptedKeys.contains(key) else { return false }
-            return Self.isTrackMatch(track, cand, maxDurationDiffMs: 10_000)
+            return Self.isTrackMatch(track, cand, maxDurationDiffMs: 3_000)
         }.prefix(2)
 
         for cand in wyMatches {

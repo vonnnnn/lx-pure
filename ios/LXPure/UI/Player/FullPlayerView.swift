@@ -47,6 +47,7 @@ struct FullPlayerView: View {
     let onSeek: (Int64) -> Void
     let onCycleRepeat: () -> Void
     let onToggleHeartMode: () -> Void
+    let onAdjustLyricOffset: (Int64) -> Void
     let onToggleFavorite: (Track) -> Void
     let onAddToPlaylist: (Track) -> Void
     let onDownload: (Track) -> Void
@@ -76,7 +77,7 @@ struct FullPlayerView: View {
     @GestureState private var isDraggingLyrics = false
 
     private var activeLyricIndex: Int {
-        state.lyrics.activeIndex(at: progress.positionMs)
+        state.lyrics.activeIndex(at: progress.positionMs + state.lyricOffsetMs)
     }
 
     private var skin: PlayerSkinStyle {
@@ -486,6 +487,30 @@ struct FullPlayerView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .background(inkDim(showLyrics ? 0.16 : 0.08))
+                                .clipShape(Capsule())
+                            }
+
+                            if showLyrics {
+                                HStack(spacing: 2) {
+                                    Button { onAdjustLyricOffset(-500) } label: {
+                                        Text("歌词-0.5s").font(.system(size: 11, weight: .semibold))
+                                    }
+                                    Text(String(format: "%+.1fs", Double(state.lyricOffsetMs) / 1000.0))
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(state.lyricOffsetMs == 0 ? inkDim(0.55) : Color(hex: 0x38BDF8))
+                                    Button { onAdjustLyricOffset(500) } label: {
+                                        Text("+0.5s").font(.system(size: 11, weight: .semibold))
+                                    }
+                                    if state.lyricOffsetMs != 0 {
+                                        Button { onAdjustLyricOffset(-state.lyricOffsetMs) } label: {
+                                            Text("重置").font(.system(size: 11, weight: .semibold))
+                                        }
+                                    }
+                                }
+                                .foregroundColor(inkDim(0.82))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(inkDim(0.08))
                                 .clipShape(Capsule())
                             }
 
