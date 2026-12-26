@@ -972,13 +972,13 @@ struct FullPlayerView: View {
     }
 
 
-    /// Add a glass tap ripple: keep at most 3, each removes itself after
-    /// 1.3s, so no Timeline/Canvas survives once the ripples are gone.
+    /// Add a glass touch sheen: keep at most 3, each removes itself after
+    /// 0.6s, so no Timeline/Canvas survives once they are gone.
     private func addGlassRipple(at point: CGPoint) {
         let ripple = GlassRipple(point: point, start: Date())
         glassRipples = Array((glassRipples + [ripple]).suffix(3))
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_300_000_000)
+            try? await Task.sleep(nanoseconds: 600_000_000)
             glassRipples.removeAll { $0.id == ripple.id }
         }
     }
@@ -1807,33 +1807,60 @@ private struct GlassRipple: Identifiable {
 private struct GlassRippleLayer: View {
     let ripples: [GlassRipple]
 
+    // Natural glass touch: a brief, localised sheen where the finger
+    // lands — soft radial glow, a faint refractive rim and a small
+    // offset highlight, gone in ~0.55s. No expanding rings.
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
             Canvas { context, _ in
                 for ripple in ripples {
                     let elapsed = timeline.date.timeIntervalSince(ripple.start)
-                    guard elapsed >= 0, elapsed < 1.3 else { continue }
-                    let progress = elapsed / 1.3
-                    let eased = 1 - pow(1 - progress, 2)
-                    let radius = 18 + 150 * eased
-                    let opacity = (1 - progress) * 0.38
-                    let outer = Path(ellipseIn: CGRect(x: ripple.point.x - radius,
-                                                       y: ripple.point.y - radius,
-                                                       width: radius * 2,
-                                                       height: radius * 2))
-                    context.stroke(outer, with: .color(.white.opacity(opacity)), lineWidth: 1.5)
-                    let innerRadius = radius * 0.62
-                    let inner = Path(ellipseIn: CGRect(x: ripple.point.x - innerRadius,
-                                                       y: ripple.point.y - innerRadius,
-                                                       width: innerRadius * 2,
-                                                       height: innerRadius * 2))
-                    context.stroke(inner, with: .color(.white.opacity(opacity * 0.6)), lineWidth: 1)
-                    let glowRadius = radius * 0.35
-                    let glow = Path(ellipseIn: CGRect(x: ripple.point.x - glowRadius,
-                                                      y: ripple.point.y - glowRadius,
-                                                      width: glowRadius * 2,
-                                                      height: glowRadius * 2))
-                    context.fill(glow, with: .color(.white.opacity(opacity * 0.25)))
+                    guard elapsed >= 0, elapsed < 0.55 else { continue }
+                    let progress = elapsed / 0.55
+                    // Quick bloom, gentle settle: ease-out cubic.
+                    let eased = 1 - pow(1 - progress, 3)
+                    // Fade in fast, out slowly.
+                    let fade = progress < 0.18
+                        ? progress / 0.18
+                        : pow(1 - (progress - 0.18) / 0.82, 1.6)
+                    let center = ripple.point
+                    let radius = 14 + 34 * eased   // max ~48pt, fingertip scale
+
+                    // Soft sheen: bright core dissolving into the glass.
+                    let glowRect = CGRect(x: center.x - radius, y: center.y - radius,
+                                          width: radius * 2, height: radius * 2)
+                    context.fill(
+                        Path(ellipseIn: glowRect),
+                        with: .radialGradient(
+                            Gradient(stops: [
+                                .init(color: .white.opacity(0.20 * fade), location: 0),
+                                .init(color: .white.opacity(0.10 * fade), location: 0.45),
+                                .init(color: .white.opacity(0.03 * fade), location: 0.75),
+                                .init(color: .clear, location: 1),
+                            ]),
+                            center: center, startRadius: 0, endRadius: radius))
+
+                    // Refractive rim: hairline edge where light bends,
+                    // brightest early, never a hard circle.
+                    let rimRadius = radius * 0.82
+                    let rimRect = CGRect(x: center.x - rimRadius, y: center.y - rimRadius,
+                                         width: rimRadius * 2, height: rimRadius * 2)
+                    context.stroke(
+                        Path(ellipseIn: rimRect),
+                        with: .color(.white.opacity(0.16 * fade * (1 - progress * 0.6))),
+                        lineWidth: 0.8)
+
+                    // Offset specular highlight, upper-left like real glass.
+                    let hlCenter = CGPoint(x: center.x - radius * 0.28,
+                                           y: center.y - radius * 0.32)
+                    let hlRadius = radius * 0.42
+                    let hlRect = CGRect(x: hlCenter.x - hlRadius, y: hlCenter.y - hlRadius,
+                                        width: hlRadius * 2, height: hlRadius * 2)
+                    context.fill(
+                        Path(ellipseIn: hlRect),
+                        with: .radialGradient(
+                            Gradient(colors: [.white.opacity(0.14 * fade), .clear]),
+                            center: hlCenter, startRadius: 0, endRadius: hlRadius))
                 }
             }
         }
