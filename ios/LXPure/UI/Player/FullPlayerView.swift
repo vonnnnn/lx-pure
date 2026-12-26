@@ -212,9 +212,12 @@ struct FullPlayerView: View {
                         HStack(alignment: .center, spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(track.title)
-                                    .font(.system(size: 21, weight: .bold))
+                                    .font(.system(size: skin == .glass ? 26 : 21, weight: .bold))
                                     .foregroundColor(ink)
-                                    .lineLimit(1)
+                                    .lineLimit(skin == .glass ? 2 : 1)
+                                    .minimumScaleFactor(0.7)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 PlayerArtistAlbumRow(
                                     trackTitle: track.title,
                                     rawArtist: track.artist,
@@ -249,6 +252,24 @@ struct FullPlayerView: View {
                             .accessibilityLabel(isFavorite ? "取消喜欢" : "添加到我喜欢的")
                         }
 
+                        if skin == .glass || skin == .studio {
+                            HStack(alignment: .lastTextBaseline, spacing: 12) {
+                                Text(FormatUtils.formatTimeMs(Int64(isDraggingSlider ? dragPositionMs : Double(progress.positionMs))))
+                                    .font(.system(size: skin == .glass ? 40 : 58, weight: skin == .glass ? .bold : .semibold).monospacedDigit())
+                                    .tracking(skin == .studio ? -2.61 : 0)
+                                    .foregroundColor(skin == .glass ? skinRed : ink)
+                                    .lineLimit(1)
+                                Spacer(minLength: 12)
+                                if skin == .studio {
+                                    Text(studioStatusText(track: track))
+                                        .font(.system(size: 13, weight: .medium).monospacedDigit())
+                                        .foregroundColor(Color(white: 0.55))
+                                        .multilineTextAlignment(.trailing)
+                                        .lineLimit(2)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         // Progress Slider
                         VStack(spacing: 6) {
                             let maxDuration = Double(max(progress.durationMs, state.durationMs, track.durationMs, 1))
@@ -258,7 +279,31 @@ struct FullPlayerView: View {
                                 return Double(progress.positionMs)
                             }()
 
-                            if skin == .standard {
+                            if skin == .glass {
+                                GlassScrubber(
+                                    fraction: maxDuration > 0 ? min(max(displayedPos / maxDuration, 0), 1) : 0,
+                                    isDragging: isDraggingSlider,
+                                    onScrub: { fraction in
+                                        if !isDraggingSlider { pendingSeekClearTask?.cancel(); pendingSeekTargetMs = nil }
+                                        isDraggingSlider = true
+                                        dragPositionMs = fraction * maxDuration
+                                    },
+                                    onCommit: {
+                                        let target = Int64(min(max(dragPositionMs, 0), maxDuration))
+                                        isDraggingSlider = false
+                                        if maxDuration > 1 {
+                                            pendingSeekTargetMs = target
+                                            onSeek(target)
+                                            pendingSeekClearTask?.cancel()
+                                            pendingSeekClearTask = Task { @MainActor in
+                                                try? await Task.sleep(nanoseconds: 650_000_000)
+                                                if !Task.isCancelled && pendingSeekTargetMs == target { pendingSeekTargetMs = nil }
+                                            }
+                                        }
+                                    }
+                                )
+                                .id(track.id)
+                            } else if skin == .standard {
                                 // NetEase-style hairline progress with a small dot thumb.
                                 ThinProgressBar(
                                     fraction: maxDuration > 0 ? min(max(displayedPos / maxDuration, 0), 1) : 0,
@@ -287,6 +332,8 @@ struct FullPlayerView: View {
                                     }
                                 )
                                 .id(track.id)
+                            } else if skin == .studio {
+                            studioWaveformCard(track: track, fraction: maxDuration > 0 ? min(max(displayedPos / maxDuration, 0), 1) : 0)
                             } else {
                             Slider(
                                 value: Binding(
@@ -347,7 +394,7 @@ struct FullPlayerView: View {
                                 Image(systemName: state.repeatMode.sfSymbol)
                                     .font(.system(size: 19, weight: .medium))
                                     .foregroundColor(inkDim(0.82))
-                                    .frame(width: 44, height: 44)
+                                    .frame(width: skin == .glass ? 38 : 44, height: skin == .glass ? 38 : 44)
                             }
                             .accessibilityLabel(state.repeatMode.label)
 
@@ -355,9 +402,9 @@ struct FullPlayerView: View {
 
                             Button(action: onPrevious) {
                                 Image(systemName: "backward.fill")
-                                    .font(.system(size: 26))
+                                    .font(.system(size: skin == .studio ? 18.7 : 24, weight: .semibold))
                                     .foregroundColor(state.canSkipPrevious ? ink : inkDim(0.44))
-                                    .frame(width: 50, height: 50)
+                                    .frame(width: skin == .studio ? 56 : 50, height: skin == .studio ? 56 : 50)
                             }
                             .accessibilityLabel(state.canSkipPrevious ? "上一首" : "上一首（重新播放当前曲目）")
 
@@ -367,7 +414,7 @@ struct FullPlayerView: View {
                                 ZStack {
                                     Circle()
                                         .fill(skin == .studio ? ink : .white)
-                                        .frame(width: 66, height: 66)
+                                        .frame(width: skin == .studio ? 68 : 64, height: skin == .studio ? 68 : 64)
                                         .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                                     if state.isBuffering {
                                         ProgressView()
@@ -386,9 +433,9 @@ struct FullPlayerView: View {
 
                             Button(action: onNext) {
                                 Image(systemName: "forward.fill")
-                                    .font(.system(size: 26))
+                                    .font(.system(size: skin == .studio ? 18.7 : 24, weight: .semibold))
                                     .foregroundColor(state.canSkipNext ? ink : inkDim(0.44))
-                                    .frame(width: 50, height: 50)
+                                    .frame(width: skin == .studio ? 56 : 50, height: skin == .studio ? 56 : 50)
                             }
                             .accessibilityLabel(state.canSkipNext ? "下一首" : "下一首（重新播放当前曲目）")
 
@@ -398,7 +445,7 @@ struct FullPlayerView: View {
                                 Image(systemName: "list.bullet")
                                     .font(.system(size: 20, weight: .medium))
                                     .foregroundColor(inkDim(0.82))
-                                    .frame(width: 44, height: 44)
+                                    .frame(width: skin == .glass ? 38 : 44, height: skin == .glass ? 38 : 44)
                             }
                             .accessibilityLabel("播放队列")
                         }
@@ -497,8 +544,12 @@ struct FullPlayerView: View {
                             }
                         }
                         .padding(.bottom, 16)
+                        if skin == .glass && !showLyrics {
+                            glassLyricLines
+                                .padding(.bottom, 12)
+                        }
                     }
-                    .padding(.horizontal, skin == .standard ? 24 : 20)
+                    .padding(.horizontal, skin == .standard ? 24 : 24)
                     .padding(.top, skin == .standard ? 0 : 18)
                     .background { skinPanelBackground }
                     .padding(.horizontal, skin == .standard ? 0 : 12)
@@ -514,6 +565,8 @@ struct FullPlayerView: View {
                     )
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
             .preferredColorScheme(skin == .studio ? .light : .dark)
             .onAppear {
                 showTranslation = showTranslationDefault
@@ -596,7 +649,7 @@ struct FullPlayerView: View {
         VStack(spacing: 18) {
             Spacer(minLength: 10)
             GeometryReader { geo in
-                let artSize = min(geo.size.width - 32, geo.size.height - 24, 330)
+                let artSize = min(geo.size.width - 32, geo.size.height - 24, skin == .studio ? 296 : 330)
                 skinStageArtwork(track: track, size: max(artSize, 80))
                 .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                 .scaleEffect(state.isPlaying ? 1.0 : 0.90)
@@ -761,18 +814,26 @@ struct FullPlayerView: View {
             .ignoresSafeArea()
         case .glass:
             // Cover fills the screen over a blurred copy of itself; black underneath.
-            ZStack {
-                Color.black
-                AlbumArtworkView(url: track.coverUrl, size: 900, cornerRadius: 0, isThumbnail: false)
-                    .blur(radius: 60)
-                    .opacity(0.85)
-                AlbumArtworkView(url: track.coverUrl, size: 520, cornerRadius: 0, isThumbnail: false)
-                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.55), .init(color: .clear, location: 0.95)],
-                                         startPoint: .top, endPoint: .bottom))
-                    .frame(maxHeight: .infinity, alignment: .top)
+            GeometryReader { geo in
+                ZStack(alignment: .top) {
+                    Color.black
+                    AlbumArtworkView(url: track.coverUrl, size: max(geo.size.width, geo.size.height), cornerRadius: 0, isThumbnail: false)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .blur(radius: 20)
+                        .saturation(1.2)
+                    AlbumArtworkView(url: track.coverUrl, size: geo.size.width, cornerRadius: 0, isThumbnail: false)
+                        .frame(width: geo.size.width, height: geo.size.width)
+                        .clipped()
+                        .mask(LinearGradient(stops: [.init(color: .black, location: 0.55),
+                                                      .init(color: .black.opacity(0.5), location: 0.78),
+                                                      .init(color: .clear, location: 1.0)],
+                                             startPoint: .top, endPoint: .bottom))
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
             }
             .ignoresSafeArea()
-            .clipped()
         case .studio:
             // Ground lit from the top left (Yingxia StudioBackdrop).
             ZStack {
@@ -878,6 +939,95 @@ struct FullPlayerView: View {
         .allowsHitTesting(false)
     }
 
+
+    /// Glass lyrics: 4 lines, current 18 white, others 15 white 0.68, bottom fade (Yingxia).
+    private var glassLyricLines: some View {
+        let idx = activeLyricIndex
+        let start = max(0, idx - 1)
+        let lines = Array(state.lyrics.lines.dropFirst(start).prefix(4))
+        return VStack(alignment: .leading, spacing: 9) {
+            if lines.isEmpty {
+                Text(state.isLoadingLyrics ? "Loading…" : "No Lyrics")
+                    .font(.system(size: 15)).foregroundColor(.white.opacity(0.68))
+            } else {
+                ForEach(Array(lines.enumerated()), id: \.offset) { offset, line in
+                    let isActive = start + offset == idx
+                    Text(line.text.isEmpty ? "♪" : line.text)
+                        .font(.system(size: isActive ? 18 : 15, weight: isActive ? .semibold : .regular))
+                        .foregroundColor(isActive ? .white : .white.opacity(0.68))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { onSeek(line.timeMs) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .shadow(color: .black.opacity(0.7), radius: 4)
+        .mask(LinearGradient(stops: [.init(color: .black, location: 0.7), .init(color: .clear, location: 1)],
+                             startPoint: .top, endPoint: .bottom))
+        .animation(.smooth(duration: 0.4), value: idx)
+    }
+
+    private func studioStatusText(track: Track) -> String {
+        let nextIndex = state.currentIndex + 1
+        let total = Double(max(progress.durationMs, state.durationMs, track.durationMs, 1))
+        let remaining = FormatUtils.formatTimeMs(Int64(max(0, total - Double(progress.positionMs))))
+        if state.queue.indices.contains(nextIndex) {
+            return "Next song in \(remaining)"
+        }
+        return "Ends in \(remaining)"
+    }
+
+    /// Studio waveform card: 178 high, radius 26, padding 14, 2 lyric lines over dot wave.
+    private func studioWaveformCard(track: Track, fraction: Double) -> some View {
+        let idx = activeLyricIndex
+        let start = max(0, idx - 1)
+        let lines = Array(state.lyrics.lines.dropFirst(start).prefix(2))
+        return VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 8) {
+                if lines.isEmpty {
+                    Text(track.album.isEmpty ? "No Lyrics" : track.album)
+                        .font(.system(size: 13)).foregroundColor(Color(white: 0.55)).lineLimit(1)
+                } else {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { offset, line in
+                        let isActive = start + offset == idx
+                        Text(line.text.isEmpty ? "♪" : line.text)
+                            .font(.system(size: isActive ? 16 : 13, weight: isActive ? .semibold : .regular))
+                            .foregroundColor(isActive ? ink : Color(white: 0.55))
+                            .lineLimit(isActive ? 2 : 1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture { onSeek(line.timeMs) }
+                    }
+                }
+            }
+            .frame(height: 70, alignment: .top)
+            .clipped()
+            GeometryReader { geo in
+                StudioDotWave(progress: fraction, isPlaying: state.isPlaying)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0).onEnded { value in
+                        let total = Double(max(progress.durationMs, state.durationMs, track.durationMs, 1))
+                        let f = min(max(Double(value.location.x / max(geo.size.width, 1)), 0), 1)
+                        onSeek(Int64(f * total))
+                    })
+            }
+            .frame(minHeight: 40, maxHeight: .infinity)
+        }
+        .padding(14)
+        .frame(height: 178)
+        .frame(maxWidth: .infinity)
+        .background {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(LinearGradient(colors: [Color(white: 0.995), Color(white: 0.965)],
+                                     startPoint: .top, endPoint: .bottom))
+                .shadow(color: .black.opacity(0.07), radius: 16, y: 8)
+                .shadow(color: .white.opacity(0.9), radius: 4, x: -2, y: -2)
+        }
+    }
+
     /// Studio mode cards: Heart Mode and Repeat, red switches on raised cards (Yingxia Studio modes).
     private func studioModeCards(track: Track) -> some View {
         let nextIndex = state.currentIndex + 1
@@ -937,8 +1087,7 @@ struct FullPlayerView: View {
         case .standard:
             NetEaseVinylView(url: track.coverUrl, size: size, isPlaying: state.isPlaying)
         case .glass:
-            // The cover itself, large, above the slab.
-            AlbumArtworkView(url: track.coverUrl, size: size, cornerRadius: 24, isThumbnail: false)
+            Color.clear.frame(width: size, height: size)
         case .studio:
             StudioDeckView(url: track.coverUrl, size: size, isPlaying: state.isPlaying,
                            progress: studioProgress)
@@ -1461,6 +1610,35 @@ private struct VinylArtworkView: View {
 }
 
 
+
+/// Yingxia MusicScrubber: capsule track 7pt (12 dragging), white fill, no thumb.
+private struct GlassScrubber: View {
+    let fraction: Double
+    let isDragging: Bool
+    let onScrub: (Double) -> Void
+    let onCommit: () -> Void
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(geo.size.width, 1)
+            let height: CGFloat = isDragging ? 12 : 7
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.22)).frame(height: height)
+                Capsule().fill(Color.white.opacity(isDragging ? 1.0 : 0.78))
+                    .frame(width: width * CGFloat(min(max(fraction, 0), 1)), height: height)
+                    .clipShape(Capsule())
+            }
+            .frame(maxHeight: .infinity, alignment: .center)
+            .contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.15), value: isDragging)
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { onScrub(min(max(Double($0.location.x / width), 0), 1)) }
+                .onEnded { _ in onCommit() })
+        }
+        .frame(height: 22)
+        .accessibilityLabel("播放进度")
+    }
+}
+
 /// Hairline progress bar with a small dot thumb (NetEase heart mode), drag to seek.
 private struct ThinProgressBar: View {
     let fraction: Double
@@ -1568,7 +1746,7 @@ private struct StudioDeckView: View {
                                          startPoint: .top, endPoint: .bottom))
                     .shadow(color: .black.opacity(0.07), radius: 16, y: 8)
                     .shadow(color: .white.opacity(0.9), radius: 4, x: -2, y: -2)
-                VinylArtworkView(url: url, size: size * 0.82, isPlaying: isPlaying)
+                VinylArtworkView(url: url, size: size * 0.523, isPlaying: isPlaying)
                     .overlay {
                         Circle()
                             .fill(Color(red: 0.93, green: 0.2, blue: 0.2))
@@ -1592,16 +1770,6 @@ private struct StudioDeckView: View {
                 .padding(size * 0.05)
             }
             .frame(width: size, height: size)
-            StudioDotWave(progress: progress, isPlaying: isPlaying)
-                .frame(width: size, height: 44)
-                .padding(14)
-                .background {
-                    RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .fill(LinearGradient(colors: [Color(white: 0.995), Color(white: 0.965)],
-                                             startPoint: .top, endPoint: .bottom))
-                        .shadow(color: .black.opacity(0.07), radius: 16, y: 8)
-                        .shadow(color: .white.opacity(0.9), radius: 4, x: -2, y: -2)
-                }
         }
     }
 }
