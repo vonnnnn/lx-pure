@@ -2804,9 +2804,11 @@ final class PlayerController: ObservableObject {
                 self.paletteTask?.cancel()
                 self.paletteTask = Task { [weak self] in
                     let processed: (UIImage, AmbientPalette) = await Task.detached(priority: .utility) {
+                        // Palette from a small copy; lock-screen artwork keeps
+                        // the full HD cover for the immersive large artwork.
                         let small = PlayerController.downsampleArtwork(img, maxDimension: 512)
                         let pal = AmbientColorExtractor.extractPalette(from: small)
-                        return (small, pal)
+                        return (img, pal)
                     }.value
                     guard let self, !Task.isCancelled, self.state.currentTrack?.id == trackId else { return }
                     self.cachedArtworkImage = processed.0

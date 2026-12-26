@@ -11,21 +11,26 @@ func optimizeCoverUrlForSize(_ url: String?, isThumbnail: Bool) -> String? {
     let lower = trimmed.lowercased()
     guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return trimmed }
 
-    if lower.contains("music.126.net") && !lower.contains("param=") {
-        let dim = isThumbnail ? "200y200" : "640y640"
+    // HD covers: player/lock-screen/backdrop use the platform's large
+    // original (1200px), never a thumbnail stretched up (mosaic).
+    if lower.contains("music.126.net") {
+        let dim = isThumbnail ? "400y400" : "1200y1200"
+        if let r = trimmed.range(of: "param=\\d+y\\d+", options: [.regularExpression, .caseInsensitive]) {
+            return trimmed.replacingCharacters(in: r, with: "param=\(dim)")
+        }
         let sep = trimmed.contains("?") ? "&" : "?"
         return "\(trimmed)\(sep)param=\(dim)"
     }
-    if isThumbnail && lower.contains("y.gtimg.cn/music/photo_new/") {
-        for token in ["T002R500x500M000", "T002R800x800M000", "T002R1200x1200M000"] {
-            if trimmed.range(of: token, options: .caseInsensitive) != nil {
-                return trimmed.replacingOccurrences(of: token, with: "T002R300x300M000", options: .caseInsensitive)
-            }
+    if lower.contains("y.gtimg.cn/music/photo_new/") {
+        // QQ: T001/T002 R<size>x<size> — upgrade to 1200 for full, 500 thumb.
+        let target = isThumbnail ? "500x500" : "1200x1200"
+        if let r = trimmed.range(of: "R\\d+x\\d+", options: [.regularExpression, .caseInsensitive]) {
+            return trimmed.replacingCharacters(in: r, with: "R\(target)")
         }
     }
     if lower.contains("douyinpic.com"),
        let resizeRange = trimmed.range(of: "-resize:\\d+:\\d+\\.png", options: [.regularExpression, .caseInsensitive]) {
-        let dim = isThumbnail ? "200:200" : "640:640"
+        let dim = isThumbnail ? "400:400" : "1200:1200"
         return trimmed.replacingCharacters(in: resizeRange, with: "-resize:\(dim).png")
     }
     return trimmed
@@ -101,7 +106,7 @@ final class ImageMemoryCache: @unchecked Sendable {
             return existing
         }
 
-        let maxPixelSize = isThumbnail ? 320 : 1024
+        let maxPixelSize = isThumbnail ? 480 : 1600
         if Task.isCancelled { return nil }
 
         // Coalesce concurrent requests with waiter-counted cancellation so rapid scrolling

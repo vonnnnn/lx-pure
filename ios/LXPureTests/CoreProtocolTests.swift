@@ -253,29 +253,29 @@ final class CoreProtocolTests: XCTestCase {
     func testCoverUrlOptimizationReducesThumbnailTraffic() {
         XCTAssertEqual(
             optimizeCoverUrlForSize("https://p2.music.126.net/abc/123.jpg", isThumbnail: true),
-            "https://p2.music.126.net/abc/123.jpg?param=200y200"
+            "https://p2.music.126.net/abc/123.jpg?param=400y400"
         )
         XCTAssertEqual(
             optimizeCoverUrlForSize("https://p2.music.126.net/abc/123.jpg", isThumbnail: false),
-            "https://p2.music.126.net/abc/123.jpg?param=640y640"
+            "https://p2.music.126.net/abc/123.jpg?param=1200y1200"
         )
         XCTAssertEqual(
             optimizeCoverUrlForSize("https://y.gtimg.cn/music/photo_new/T002R500x500M000001abc.jpg", isThumbnail: true),
-            "https://y.gtimg.cn/music/photo_new/T002R300x300M000001abc.jpg"
+            "https://y.gtimg.cn/music/photo_new/T002R500x500M000001abc.jpg"
         )
         XCTAssertEqual(
             optimizeCoverUrlForSize(
                 "https://p3-luna.douyinpic.com/img/ies-music/abc.jpeg~tplv-b829550vbb-resize:500:500.png",
                 isThumbnail: true
             ),
-            "https://p3-luna.douyinpic.com/img/ies-music/abc.jpeg~tplv-b829550vbb-resize:200:200.png"
+            "https://p3-luna.douyinpic.com/img/ies-music/abc.jpeg~tplv-b829550vbb-resize:400:400.png"
         )
         XCTAssertEqual(
             optimizeCoverUrlForSize(
                 "https://p3-luna.douyinpic.com/img/ies-music/abc.jpeg~tplv-b829550vbb-resize:500:500.png",
                 isThumbnail: false
             ),
-            "https://p3-luna.douyinpic.com/img/ies-music/abc.jpeg~tplv-b829550vbb-resize:640:640.png"
+            "https://p3-luna.douyinpic.com/img/ies-music/abc.jpeg~tplv-b829550vbb-resize:1200:1200.png"
         )
     }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import MediaPlayer
 
 /// Player skins copied from Yingxia: Glass （玻璃） and Studio （录音室）, plus the standard look.
 /// Every control (lyrics, queue, quality, heart mode, favourite, download, sleep) stays in all skins.
@@ -523,6 +524,17 @@ struct FullPlayerView: View {
                         }
                         .padding(.vertical, 4)
 
+                        // Yingxia glass volume row: speaker — system slider — speaker.
+                        if skin == .glass {
+                            HStack(spacing: 12) {
+                                Image(systemName: "speaker.fill").font(.system(size: 12)).foregroundColor(.white.opacity(0.6))
+                                SystemVolumeSlider().frame(height: 28)
+                                Image(systemName: "speaker.wave.3.fill").font(.system(size: 12)).foregroundColor(.white.opacity(0.6))
+                            }
+                            .padding(.top, 6)
+                            .transition(.opacity)
+                        }
+
                         // Lyric calibration gets its own full-width row so it
                         // never squeezes the utility buttons into a ball.
                         if showLyrics {
@@ -550,7 +562,7 @@ struct FullPlayerView: View {
                     .padding(.top, skin == .standard ? 0 : 22)
                     .padding(.bottom, skin == .glass ? 10 : 0)
                     .modifier(GlassPanelModifier(skin: skin, track: track, panelFrame: glassPanelFrame,
-                                                 canvasSize: glassCanvasSize, ripples: glassRipples,
+                                                 canvasSize: glassCanvasSize, ripples: glassRipples, isPlaying: state.isPlaying,
                                                  fallback: { skinPanelBackground }))
                     .background(GeometryReader { geo in
                         Color.clear
@@ -1050,23 +1062,24 @@ struct FullPlayerView: View {
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
                     .fill(.ultraThinMaterial)
                     .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                                  .init(color: .black.opacity(0.55), location: 0.18),
-                                                  .init(color: .clear, location: 0.38)],
+                                                  .init(color: .black.opacity(0.55), location: 0.22),
+                                                  .init(color: .clear, location: 0.48)],
                                          startPoint: .top, endPoint: .bottom))
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
                     .fill(Color.white.opacity(0.08))
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
                     .fill(Color.black.opacity(0.93))
-                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
-                                                  .init(color: .black.opacity(0.5), location: 0.16),
-                                                  .init(color: .black, location: 0.32)],
+                    .mask(LinearGradient(stops: [.init(color: .black.opacity(0.18), location: 0),
+                                                  .init(color: .black.opacity(0.28), location: 0.20),
+                                                  .init(color: .black.opacity(0.55), location: 0.36),
+                                                  .init(color: .black, location: 0.54)],
                                          startPoint: .top, endPoint: .bottom))
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
-                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.45), .white.opacity(0.10)],
+                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.26), .white.opacity(0.06)],
                                                  startPoint: .top, endPoint: .bottom),
                                   lineWidth: 1)
             }
-            .shadow(color: .black.opacity(0.35), radius: 28, y: 14)
+            .shadow(color: .black.opacity(0.20), radius: 28, y: 14)
         case .studio:
             RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(LinearGradient(colors: [Color(white: 0.995), Color(white: 0.965)],
@@ -1849,6 +1862,7 @@ private struct GlassPanelModifier<Fallback: View>: ViewModifier {
     let panelFrame: CGRect
     let canvasSize: CGSize
     let ripples: [GlassRipple]
+    let isPlaying: Bool
     @ViewBuilder let fallback: () -> Fallback
 
     func body(content: Content) -> some View {
@@ -1877,9 +1891,10 @@ private struct GlassPanelModifier<Fallback: View>: ViewModifier {
                 .background {
                     RoundedRectangle(cornerRadius: 34, style: .circular)
                         .fill(Color.black.opacity(0.93))
-                        .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
-                                                      .init(color: .black.opacity(0.5), location: 0.16),
-                                                      .init(color: .black, location: 0.32)],
+                        .mask(LinearGradient(stops: [.init(color: .black.opacity(0.18), location: 0),
+                                                      .init(color: .black.opacity(0.28), location: 0.20),
+                                                      .init(color: .black.opacity(0.55), location: 0.36),
+                                                      .init(color: .black, location: 0.54)],
                                              startPoint: .top, endPoint: .bottom))
                 }
                 .liquidGlass(LiquidGlassLook.unread(dark: true, lastInk: nil),
@@ -1890,6 +1905,19 @@ private struct GlassPanelModifier<Fallback: View>: ViewModifier {
                              frame: CGRect(x: panelFrame.minX, y: panelFrame.minY,
                                            width: panelFrame.width, height: panelFrame.height),
                              radius: 34, tint: 1, ripples: waves)
+                .overlay {
+                    // Yingxia GlassDotField across the dark panel, fading
+                    // in below the clear glass and out above the lyrics.
+                    GlassDotField(isPlaying: isPlaying)
+                        .opacity(0.45)
+                        .mask(LinearGradient(stops: [.init(color: .clear, location: 0.12),
+                                                      .init(color: .black, location: 0.35),
+                                                      .init(color: .black, location: 0.72),
+                                                      .init(color: .clear, location: 0.92)],
+                                             startPoint: .top, endPoint: .bottom))
+                        .clipShape(RoundedRectangle(cornerRadius: 34, style: .circular))
+                        .allowsHitTesting(false)
+                }
                 .overlay {
                     if !ripples.isEmpty {
                         GlassRippleLayer(ripples: ripples, origin: panelFrame.origin)
@@ -1908,21 +1936,28 @@ private struct GlassBackdropView: View, Equatable {
     let height: CGFloat
 
     var body: some View {
+        // Yingxia GlassPhoneScene: HD cover blurred to fill, sharp HD cover
+        // across the top fading out over its lower 45% (mask stops
+        // 0 / 0.55 / 0.78 / 1) — no dark gradient, so the slab top meets
+        // the same scene with no hard line.
         ZStack(alignment: .top) {
             Color.black
             AlbumArtworkView(url: coverUrl, size: max(width, height),
-                             cornerRadius: 0, isThumbnail: true)
+                             cornerRadius: 0, isThumbnail: false)
                 .frame(width: width, height: height)
                 .clipped()
-                .blur(radius: 28)
-                .saturation(1.25)
+                .blur(radius: 20)
+                .saturation(1.2)
                 .scaleEffect(1.25)
-            LinearGradient(
-                stops: [.init(color: .black.opacity(0.10), location: 0),
-                        .init(color: .black.opacity(0.45), location: 0.45),
-                        .init(color: .black.opacity(0.96), location: 0.78),
-                        .init(color: .black, location: 1.0)],
-                startPoint: .top, endPoint: .bottom)
+            AlbumArtworkView(url: coverUrl, size: width,
+                             cornerRadius: 0, isThumbnail: false)
+                .frame(width: width, height: width)
+                .clipped()
+                .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                              .init(color: .black, location: 0.55),
+                                              .init(color: .black.opacity(0.5), location: 0.78),
+                                              .init(color: .clear, location: 1)],
+                                     startPoint: .top, endPoint: .bottom))
         }
         .frame(width: width, height: height)
         .clipped()
@@ -2122,6 +2157,47 @@ private struct StudioDotWave: View {
                                           width: 3.2, height: 3.2)
                         ctx.fill(Path(ellipseIn: rect),
                                  with: .color((played ? Color(white: 0.07) : Color(white: 0.8)).opacity(alpha)))
+                    }
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+
+/// Yingxia system volume slider (MPVolumeView, route button hidden).
+private struct SystemVolumeSlider: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView(frame: .zero)
+        view.showsRouteButton = false
+        view.tintColor = .white
+        return view
+    }
+    func updateUIView(_ view: MPVolumeView, context: Context) {}
+}
+
+/// Yingxia GlassDotField: a field of dots rippling while playing,
+/// still when paused. Bounded grid, 30fps, paused timeline when idle.
+private struct GlassDotField: View {
+    let isPlaying: Bool
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { timeline in
+            Canvas { ctx, size in
+                let pitch: CGFloat = 16
+                let cols = max(1, Int(size.width / pitch))
+                let rows = max(1, Int(size.height / pitch))
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                for col in 0..<cols {
+                    for row in 0..<rows {
+                        let x = CGFloat(col) * pitch + pitch / 2
+                        let y = CGFloat(row) * pitch + pitch / 2
+                        let wave = isPlaying
+                            ? 0.5 + 0.5 * sin(Double(col) * 0.55 + Double(row) * 0.35 - t * 3.2)
+                            : 0.35
+                        let r = 1.1 + 1.5 * wave
+                        ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
+                                 with: .color(.white.opacity(0.10 + 0.35 * wave)))
                     }
                 }
             }
