@@ -223,7 +223,9 @@ struct FloatingMiniPlayer: View {
 
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    // Dedicated tap zone for expanding FullPlayer (uses onTapGesture so parent highPriorityGesture DragGesture can swipe cleanly)
+                    // Dedicated tap zone for expanding FullPlayer. A real Button:
+                    // onTapGesture here was swallowed by the bar's drag gesture.
+                    Button(action: onTap) {
                     HStack(spacing: 9) {
                         AlbumArtworkView(url: track.coverUrl, size: 40, cornerRadius: 10, isThumbnail: true)
                             .accessibilityHidden(true)
@@ -243,9 +245,8 @@ struct FloatingMiniPlayer: View {
                     .padding(.trailing, 6)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
-                    .onTapGesture(perform: onTap)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isButton)
+                    }
+                    .buttonStyle(.plain)
                     .accessibilityLabel("\(track.title)，\(track.artist)")
                     .accessibilityHint("轻点展开全屏播放器")
 
@@ -334,8 +335,8 @@ struct FloatingMiniPlayer: View {
             )
             .shadow(color: Color.black.opacity(lx.isDark ? 0.35 : 0.10), radius: 12, y: 4)
             .contentShape(Rectangle())
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 20, coordinateSpace: CoordinateSpace.global)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24, coordinateSpace: CoordinateSpace.global)
                     .updating($dragOffsetX) { value, state, _ in
                         if abs(value.translation.width) > abs(value.translation.height) {
                             state = value.translation.width
