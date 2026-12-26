@@ -27,6 +27,7 @@ struct PlayerState: Equatable {
     var positionMs: Int64 = 0
     var durationMs: Int64 = 0
     var repeatMode: RepeatMode = .listLoop
+    var heartModeEnabled: Bool = false
     var activeQualityBadge: String? = nil
     var activeProviderName: String? = nil
     var activeStreamSourceId: String? = nil
@@ -134,6 +135,8 @@ final class PlayerController: ObservableObject {
     private var paletteTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
     private var lyricBoundaryTask: Task<Void, Never>?
+    private var heartModeTask: Task<Void, Never>?
+    private static let heartModeDefaultsKey = "lx.heartModeEnabled"
 
     private var activeLoadToken = UUID()
     private var manualSwitchToken = UUID()
@@ -204,6 +207,7 @@ final class PlayerController: ObservableObject {
         self.downloadManager = downloadManager
         self.autoSkipDelayNs = autoSkipDelayNs
         self.monotonicNowMs = monotonicNowMs
+        self.state = PlayerState(heartModeEnabled: UserDefaults.standard.bool(forKey: Self.heartModeDefaultsKey))
 
         player.automaticallyWaitsToMinimizeStalling = true
         configureAudioSession()
@@ -328,6 +332,7 @@ final class PlayerController: ObservableObject {
                 positionMs: restored.positionMs,
                 durationMs: restored.durationMs,
                 repeatMode: restored.repeatMode,
+                heartModeEnabled: self.state.heartModeEnabled,
                 activeQualityBadge: restored.activeQualityBadge,
                 activeProviderName: restored.activeProviderName,
                 lyrics: ParsedLyrics(),
@@ -637,6 +642,7 @@ final class PlayerController: ObservableObject {
         progress.durationMs = tracks[safeIndex].durationMs
         persistQueueAndCursor()
         loadAndPlayCurrent(resetRecoveryState: true, seekToMs: 0)
+        refillHeartQueueIfNeeded()
     }
 
     func selectQueueIndex(_ index: Int) {
@@ -1042,6 +1048,7 @@ final class PlayerController: ObservableObject {
             progress.durationMs = state.queue[nextIdx].durationMs
             persistCursor(force: true)
             loadAndPlayCurrent(resetRecoveryState: true, seekToMs: 0)
+            refillHeartQueueIfNeeded()
         case .restartCurrent(let msg):
             restartCurrentTrack(forcePlay: isAutoAdvance || msg != nil, message: msg)
         case .stayAtBoundary(let msg):
@@ -1227,6 +1234,104 @@ final class PlayerController: ObservableObject {
         updateNowPlayingInfo()
         if let message, !message.isEmpty {
             events.send(PlayerUiEvent(message: message))
+        }
+    }
+
+
+    // MARK: - Heart mode (taste-based recommendations)
+    // Seeds come primarily from the user's listening taste profile
+    // (favorites weighted highest, then recent history), with the
+    // currently playing track only as a minor auxiliary seed.
+
+    func toggleHeartMode() {
+        state.heartModeEnabled.toggle()
+        UserDefaults.standard.set(state.heartModeEnabled, forKey: Self.heartModeDefaultsKey)
+        if state.heartModeEnabled {
+            events.send(PlayerUiEvent(message: "心动模式已开启，按你的口味推荐"))
+            refillHeartQueueIfNeeded(force: true)
+        } else {
+            heartModeTask?.cancel()
+            heartModeTask = nil
+            events.send(PlayerUiEvent(message: "心动模式已关闭"))
+        }
+    }
+
+    private func heartSeedArtists() -> [String] {
+        var scores: [String: Double] = [:]
+        func add(_ track: Track, weight: Double) {
+            for artist in ArtistParser.extractArtists(from: track) {
+                let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                scores[name, default: 0] += weight
+            }
+        }
+        // Taste profile first: favorites are the strongest signal.
+        for track in libraryStore.favorites { add(track, weight: 3.0) }
+        // Recent history, decaying so fresher listening counts more.
+        for (idx, track) in libraryStore.recentHistory.enumerated() {
+            add(track, weight: max(0.4, 2.0 - Double(idx) * 0.05))
+        }
+        // Current queue is a weak taste hint.
+        for track in state.queue { add(track, weight: 0.3) }
+        // Current track only as a small auxiliary seed.
+        if let current = state.currentTrack { add(current, weight: 0.5) }
+        return scores.sorted { $0.value > $1.value }.map(\.key)
+    }
+
+    func refillHeartQueueIfNeeded(force: Bool = false) {
+        guard state.heartModeEnabled, heartModeTask == nil else { return }
+        guard !state.queue.isEmpty, state.currentIndex >= 0 else { return }
+        let remaining = state.queue.count - 1 - state.currentIndex
+        guard force || remaining <= 3 else { return }
+        let seeds = Array(heartSeedArtists().prefix(4))
+        guard !seeds.isEmpty else { return }
+        heartModeTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.heartModeTask = nil }
+            var candidates: [Track] = []
+            for seed in seeds {
+                if Task.isCancelled { return }
+                let results = await self.musicAggregator.searchAggregated(query: seed, limitPerPlatform: 8)
+                candidates.append(contentsOf: results)
+            }
+            guard !Task.isCancelled, self.state.heartModeEnabled else { return }
+            let variantKeywords = ["伴奏", "翻唱", "纯音乐", "钢琴版", "吉他版", "remix", "dj版",
+                                   "现场版", "live版", "加速版", "慢速版", "铃声", "karaoke",
+                                   "cover", "试听", "片段"]
+            let queuedIds = Set(self.state.queue.map(\.id))
+            var queuedKeys = Set(self.state.queue.map {
+                "\($0.title.lowercased())|\($0.artist.lowercased())"
+            })
+            var picked: [Track] = []
+            for track in candidates.shuffled() {
+                if picked.count >= 10 { break }
+                if queuedIds.contains(track.id) { continue }
+                let key = "\(track.title.lowercased())|\(track.artist.lowercased())"
+                if queuedKeys.contains(key) { continue }
+                let titleLower = track.title.lowercased()
+                if variantKeywords.contains(where: { titleLower.contains($0) }) { continue }
+                if track.durationMs > 0 && (track.durationMs < 60_000 || track.durationMs > 600_000) { continue }
+                let artists = ArtistParser.extractArtists(from: track)
+                let matchesSeed = seeds.contains { seed in
+                    artists.contains { $0.localizedCaseInsensitiveContains(seed) || seed.localizedCaseInsensitiveContains($0) }
+                }
+                guard matchesSeed else { continue }
+                queuedKeys.insert(key)
+                picked.append(track)
+            }
+            guard !picked.isEmpty, self.state.heartModeEnabled else { return }
+            for track in picked {
+                self.state.queue.append(track)
+                self.queueNavigator.onTrackAppendedToQueue(
+                    appendedIndex: self.state.queue.count - 1,
+                    currentIndex: self.state.currentIndex,
+                    newQueueSize: self.state.queue.count,
+                    mode: self.state.repeatMode
+                )
+            }
+            self.syncNavigationCapabilities()
+            self.persistQueueAndCursor()
+            self.events.send(PlayerUiEvent(message: "心动模式已按口味补了 \(picked.count) 首"))
         }
     }
 
@@ -3425,7 +3530,7 @@ final class PlayerController: ObservableObject {
         progress.positionMs = 0
         progress.durationMs = 0
         progress.sleepTimerRemainingMs = nil
-        state = PlayerState(repeatMode: state.repeatMode)
+        state = PlayerState(repeatMode: state.repeatMode, heartModeEnabled: state.heartModeEnabled)
         syncNavigationCapabilities()
         playbackSessionStore.clear()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil

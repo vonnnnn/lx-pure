@@ -206,6 +206,7 @@ struct RootView: View {
                     onPrevious: { playerController.previous() },
                     onSeek: { playerController.seek(to: $0) },
                     onCycleRepeat: { playerController.cycleRepeatMode() },
+                    onToggleHeartMode: { playerController.toggleHeartMode() },
                     onToggleFavorite: { track in
                         let added = libraryStore.toggleFavorite(track)
                         showToast(added ? "已添加到我喜欢的" : "已取消喜欢")

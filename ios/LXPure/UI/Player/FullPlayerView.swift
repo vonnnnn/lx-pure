@@ -22,6 +22,7 @@ struct FullPlayerView: View {
     let onPrevious: () -> Void
     let onSeek: (Int64) -> Void
     let onCycleRepeat: () -> Void
+    let onToggleHeartMode: () -> Void
     let onToggleFavorite: (Track) -> Void
     let onAddToPlaylist: (Track) -> Void
     let onDownload: (Track) -> Void
@@ -101,6 +102,22 @@ struct FullPlayerView: View {
                             .buttonStyle(.plain)
 
                             Spacer()
+
+                            Button(action: onToggleHeartMode) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: state.heartModeEnabled ? "heart.fill" : "heart")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text("心动")
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                .foregroundColor(state.heartModeEnabled ? Color(hex: 0xFB7185) : .white.opacity(0.85))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(state.heartModeEnabled ? Color(hex: 0xFB7185).opacity(0.22) : Color.white.opacity(0.14))
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(state.heartModeEnabled ? "关闭心动模式" : "开启心动模式")
 
                             Button {
                                 showSleepSheet = true
@@ -465,11 +482,10 @@ struct FullPlayerView: View {
             Spacer(minLength: 10)
             GeometryReader { geo in
                 let artSize = min(geo.size.width - 32, geo.size.height - 24, 330)
-                AlbumArtworkView(
+                VinylArtworkView(
                     url: track.coverUrl,
                     size: max(artSize, 80),
-                    cornerRadius: 24,
-                    isThumbnail: false
+                    isPlaying: state.isPlaying
                 )
                 .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                 .scaleEffect(state.isPlaying ? 1.0 : 0.90)
@@ -1064,5 +1080,61 @@ private struct QualityAndSourceSheetView: View {
             .padding(.bottom, 28)
         }
         .background(lx.surfaceElevated.ignoresSafeArea())
+    }
+}
+
+
+/// NetEase-style vinyl record: circular cover inside a grooved black disc,
+/// rotating slowly while playing and freezing in place when paused.
+private struct VinylArtworkView: View {
+    let url: String?
+    let size: CGFloat
+    let isPlaying: Bool
+
+    @State private var frozenAngle: Double = 0
+    @State private var playStartDate: Date?
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { timeline in
+            let angle = currentAngle(at: timeline.date)
+            ZStack {
+                Circle()
+                    .fill(Color.black.opacity(0.92))
+                ForEach(0..<5, id: \.self) { ring in
+                    Circle()
+                        .stroke(Color.white.opacity(0.07), lineWidth: 1)
+                        .padding(CGFloat(ring) * size * 0.045 + size * 0.02)
+                }
+                AlbumArtworkView(
+                    url: url,
+                    size: size * 0.64,
+                    cornerRadius: size * 0.32,
+                    isThumbnail: false
+                )
+                Circle()
+                    .fill(Color.white.opacity(0.85))
+                    .frame(width: size * 0.035, height: size * 0.035)
+            }
+            .frame(width: size, height: size)
+            .rotationEffect(.degrees(angle))
+        }
+        .frame(width: size, height: size)
+        .onChange(of: isPlaying) { playing in
+            if playing {
+                playStartDate = Date()
+            } else {
+                frozenAngle = currentAngle(at: Date())
+                playStartDate = nil
+            }
+        }
+        .onAppear {
+            if isPlaying { playStartDate = Date() }
+        }
+    }
+
+    private func currentAngle(at date: Date) -> Double {
+        guard isPlaying, let start = playStartDate else { return frozenAngle }
+        // One revolution every 20 seconds.
+        return frozenAngle + date.timeIntervalSince(start) * 18.0
     }
 }
