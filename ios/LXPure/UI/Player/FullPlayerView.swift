@@ -258,6 +258,36 @@ struct FullPlayerView: View {
                                 return Double(progress.positionMs)
                             }()
 
+                            if skin == .standard {
+                                // NetEase-style hairline progress with a small dot thumb.
+                                ThinProgressBar(
+                                    fraction: maxDuration > 0 ? min(max(displayedPos / maxDuration, 0), 1) : 0,
+                                    onScrub: { fraction in
+                                        if !isDraggingSlider {
+                                            pendingSeekClearTask?.cancel()
+                                            pendingSeekTargetMs = nil
+                                        }
+                                        isDraggingSlider = true
+                                        dragPositionMs = fraction * maxDuration
+                                    },
+                                    onCommit: {
+                                        let target = Int64(min(max(dragPositionMs, 0), maxDuration))
+                                        isDraggingSlider = false
+                                        if maxDuration > 1 {
+                                            pendingSeekTargetMs = target
+                                            onSeek(target)
+                                            pendingSeekClearTask?.cancel()
+                                            pendingSeekClearTask = Task { @MainActor in
+                                                try? await Task.sleep(nanoseconds: 650_000_000)
+                                                if !Task.isCancelled && pendingSeekTargetMs == target {
+                                                    pendingSeekTargetMs = nil
+                                                }
+                                            }
+                                        }
+                                    }
+                                )
+                                .id(track.id)
+                            } else {
                             Slider(
                                 value: Binding(
                                     get: { min(max(displayedPos, 0), maxDuration) },
@@ -292,6 +322,7 @@ struct FullPlayerView: View {
                             )
                             .id(track.id)
                             .tint(skin == .studio ? skinRed : .white)
+                            }
 
                             HStack {
                                 Text(FormatUtils.formatTimeMs(Int64(displayedPos)))
@@ -716,11 +747,18 @@ struct FullPlayerView: View {
     private func skinBackground(track: Track) -> some View {
         switch skin {
         case .standard:
-            FluidAmbientBackground(
-                palette: state.ambientPalette,
-                enabled: fluidAmbientEnabled,
-                immersive: true
-            )
+            // NetEase heart-mode backdrop: muted grey-purple, lighter up top,
+            // deepening toward the controls (not pure black).
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.30, green: 0.26, blue: 0.30),
+                             Color(red: 0.22, green: 0.19, blue: 0.22),
+                             Color(red: 0.16, green: 0.14, blue: 0.16)],
+                    startPoint: .top, endPoint: .bottom)
+                RadialGradient(colors: [Color(red: 0.45, green: 0.38, blue: 0.44).opacity(0.55), .clear],
+                               center: .init(x: 0.5, y: 0.18), startRadius: 0, endRadius: 520)
+            }
+            .ignoresSafeArea()
         case .glass:
             // Cover fills the screen over a blurred copy of itself; black underneath.
             ZStack {
@@ -897,7 +935,7 @@ struct FullPlayerView: View {
     private func skinStageArtwork(track: Track, size: CGFloat) -> some View {
         switch skin {
         case .standard:
-            VinylArtworkView(url: track.coverUrl, size: size, isPlaying: state.isPlaying)
+            NetEaseVinylView(url: track.coverUrl, size: size, isPlaying: state.isPlaying)
         case .glass:
             // The cover itself, large, above the slab.
             AlbumArtworkView(url: track.coverUrl, size: size, cornerRadius: 24, isThumbnail: false)
@@ -1390,8 +1428,8 @@ private struct VinylArtworkView: View {
                 }
                 AlbumArtworkView(
                     url: url,
-                    size: size * 0.64,
-                    cornerRadius: size * 0.32,
+                    size: size * 0.72,
+                    cornerRadius: size * 0.36,
                     isThumbnail: false
                 )
                 Circle()
@@ -1419,6 +1457,97 @@ private struct VinylArtworkView: View {
         guard isPlaying, let start = playStartDate else { return frozenAngle }
         // One revolution every 20 seconds.
         return frozenAngle + date.timeIntervalSince(start) * 18.0
+    }
+}
+
+
+/// Hairline progress bar with a small dot thumb (NetEase heart mode), drag to seek.
+private struct ThinProgressBar: View {
+    let fraction: Double
+    let onScrub: (Double) -> Void
+    let onCommit: () -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(geo.size.width, 1)
+            let x = width * CGFloat(min(max(fraction, 0), 1))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.22)).frame(height: 2)
+                Capsule().fill(Color.white.opacity(0.85)).frame(width: x, height: 2)
+                Circle().fill(Color.white)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+                    .offset(x: min(max(x - 4, 0), width - 8))
+            }
+            .frame(maxHeight: .infinity, alignment: .center)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        onScrub(min(max(Double(value.location.x / width), 0), 1))
+                    }
+                    .onEnded { _ in onCommit() }
+            )
+        }
+        .frame(height: 28)
+        .accessibilityLabel("播放进度")
+    }
+}
+
+
+/// Standard skin, NetEase heart-mode look: vinyl disc with a pale outer rim and a
+/// white tonearm dropping onto the record while playing, lifting off when paused.
+private struct NetEaseVinylView: View {
+    let url: String?
+    let size: CGFloat
+    let isPlaying: Bool
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.10), lineWidth: size * 0.035)
+                .frame(width: size * 1.015, height: size * 1.015)
+                .offset(y: size * 0.11)
+            VinylArtworkView(url: url, size: size, isPlaying: isPlaying)
+                .offset(y: size * 0.11)
+            tonearm
+            // Pivot base stays put while the arm swings around it.
+            ZStack {
+                Circle().fill(Color.black.opacity(0.35))
+                    .frame(width: size * 0.085, height: size * 0.085)
+                Circle().fill(Color.white)
+                    .frame(width: size * 0.045, height: size * 0.045)
+                Circle().fill(Color(white: 0.75))
+                    .frame(width: size * 0.016, height: size * 0.016)
+            }
+            .position(x: size * 0.54, y: size * 0.045)
+        }
+        .frame(width: size, height: size * 1.22)
+    }
+
+    private var tonearm: some View {
+        ZStack {
+            Path { path in
+                path.move(to: CGPoint(x: size * 0.54, y: size * 0.045))
+                path.addQuadCurve(
+                    to: CGPoint(x: size * 0.795, y: size * 0.335),
+                    control: CGPoint(x: size * 0.585, y: size * 0.30))
+            }
+            .stroke(Color.white, style: StrokeStyle(lineWidth: max(3, size * 0.016), lineCap: .round))
+            .shadow(color: .black.opacity(0.35), radius: 3, x: 1, y: 2)
+            // Headshell at the needle end.
+            Capsule()
+                .fill(Color.white)
+                .frame(width: size * 0.035, height: size * 0.11)
+                .shadow(color: .black.opacity(0.35), radius: 3, x: 1, y: 2)
+                .rotationEffect(.degrees(38))
+                .position(x: size * 0.81, y: size * 0.36)
+        }
+        .frame(width: size, height: size * 1.22)
+        .rotationEffect(.degrees(isPlaying ? 0 : -24),
+                        anchor: UnitPoint(x: 0.54, y: 0.045 / 1.22))
+        .animation(.spring(response: 0.55, dampingFraction: 0.78), value: isPlaying)
+        .allowsHitTesting(false)
     }
 }
 
