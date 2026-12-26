@@ -65,6 +65,7 @@ final class AppContainer: ObservableObject {
             musicAggregator: musicAggregator,
             downloadManager: downloadManager
         )
+        MusicIntentBridge.register(playerController)
 
         memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,

@@ -22,6 +22,8 @@ struct SettingsView: View {
 
     @Environment(\.lxPalette) private var lx
     @State private var showClearListeningAlert = false
+    @State private var showLyricsLook = false
+    @State private var showEqualizer = false
 
     private var readyCount: Int {
         sources.filter { $0.enabled && $0.status == .ready }.count
@@ -107,6 +109,32 @@ struct SettingsView: View {
                         isOn: Binding(get: { settings.wifiOnlyHighQuality }, set: onToggleCellularDataSaver)
                     )
 
+                    Divider().overlay(lx.hairline)
+
+                    Divider().overlay(lx.hairline)
+                    Button { showLyricsLook = true } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("歌词外观").font(.system(size: 15, weight: .semibold)).foregroundColor(lx.textPrimary)
+                                Text("逐字歌词 / 字号 / 对齐 / 悬浮歌词").font(.system(size: 12)).foregroundColor(lx.textSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundColor(lx.textTertiary)
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 14)
+                    }.buttonStyle(.plain)
+                    Divider().overlay(lx.hairline)
+                    Button { showEqualizer = true } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("均衡器").font(.system(size: 15, weight: .semibold)).foregroundColor(lx.textPrimary)
+                                Text("10 段 EQ 与预设（设置保存，播放处理待接入）").font(.system(size: 12)).foregroundColor(lx.textSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundColor(lx.textTertiary)
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 14)
+                    }.buttonStyle(.plain)
                     Divider().overlay(lx.hairline)
 
                     switchRow(
@@ -309,6 +337,8 @@ struct SettingsView: View {
         .background(lx.background)
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showLyricsLook) { NavigationStack { LyricsLookSettingsView() } }
+        .sheet(isPresented: $showEqualizer) { NavigationStack { EqualizerView() } }
         .alert("清空聆听记录", isPresented: $showClearListeningAlert) {
             Button("取消", role: .cancel) {}
             Button("确认清空", role: .destructive) {

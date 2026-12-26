@@ -257,11 +257,21 @@ final class CoreProtocolTests: XCTestCase {
         )
         XCTAssertEqual(
             optimizeCoverUrlForSize("https://p2.music.126.net/abc/123.jpg", isThumbnail: false),
-            "https://p2.music.126.net/abc/123.jpg?param=1200y1200"
+            "https://p2.music.126.net/abc/123.jpg?param=3000y3000"
+        )
+        // Existing small param is upgraded to the 3000px original for full size
+        XCTAssertEqual(
+            optimizeCoverUrlForSize("https://p2.music.126.net/abc/123.jpg?param=200y200", isThumbnail: false),
+            "https://p2.music.126.net/abc/123.jpg?param=3000y3000"
         )
         XCTAssertEqual(
             optimizeCoverUrlForSize("https://y.gtimg.cn/music/photo_new/T002R500x500M000001abc.jpg", isThumbnail: true),
             "https://y.gtimg.cn/music/photo_new/T002R500x500M000001abc.jpg"
+        )
+        // QQ largest existing bucket is 1500 (2000/3000 404 on live CDN)
+        XCTAssertEqual(
+            optimizeCoverUrlForSize("https://y.gtimg.cn/music/photo_new/T002R500x500M000001abc.jpg", isThumbnail: false),
+            "https://y.gtimg.cn/music/photo_new/T002R1500x1500M000001abc.jpg"
         )
         XCTAssertEqual(
             optimizeCoverUrlForSize(
@@ -275,7 +285,7 @@ final class CoreProtocolTests: XCTestCase {
                 "https://p3-luna.douyinpic.com/img/ies-music/abc.jpeg~tplv-b829550vbb-resize:500:500.png",
                 isThumbnail: false
             ),
-            "https://p3-luna.douyinpic.com/img/ies-music/abc.jpeg~tplv-b829550vbb-resize:1200:1200.png"
+            "https://p3-luna.douyinpic.com/img/ies-music/abc.jpeg~tplv-b829550vbb-resize:3000:3000.jpeg"
         )
     }
 

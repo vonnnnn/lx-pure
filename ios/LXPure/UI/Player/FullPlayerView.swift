@@ -107,6 +107,13 @@ struct FullPlayerView: View {
     @State private var glassRipples: [GlassRipple] = []
     @State private var glassPanelFrame: CGRect = .zero
     @State private var glassCanvasSize: CGSize = .zero
+    @State private var extrasSheet: ExtrasSheet?
+    @AppStorage("lx.lyrics.wordByWord") private var wordByWordLyrics = true
+
+    enum ExtrasSheet: String, Identifiable {
+        case songInfo, artistAlbum, likedArtists, equalizer, lyricsLook
+        var id: String { rawValue }
+    }
 
     private var activeLyricIndex: Int {
         state.lyrics.activeIndex(at: progress.positionMs + state.lyricOffsetMs)
@@ -590,6 +597,17 @@ struct FullPlayerView: View {
                         addGlassRipple(at: value.startLocation)
                     }
             )
+            .overlay(alignment: .bottom) {
+                if !showLyrics {
+                    let idx = activeLyricIndex
+                    FloatingLyricsView(
+                        line: idx >= 0 && idx < state.lyrics.lines.count ? state.lyrics.lines[idx].text : nil,
+                        translation: idx >= 0 && idx < state.lyrics.lines.count ? state.lyrics.lines[idx].translation : nil)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 118)
+                        .allowsHitTesting(false)
+                }
+            }
             .preferredColorScheme(skin == .studio ? .light : .dark)
             .onAppear {
                 showTranslation = showTranslationDefault
@@ -636,6 +654,35 @@ struct FullPlayerView: View {
                 .preferredColorScheme(lx.isDark ? .dark : .light)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $extrasSheet) { sheet in
+                Group {
+                    switch sheet {
+                    case .songInfo: SongInfoView(track: track)
+                    case .artistAlbum:
+                        NavigationStack {
+                            ArtistAlbumView(track: track, tracks: state.queue) { picked in
+                                extrasSheet = nil
+                                if let i = state.queue.firstIndex(where: { $0.id == picked.id }) {
+                                    _ = i
+                                }
+                                onArtistClick(picked.artistNames.first ?? picked.artist)
+                            }
+                        }
+                    case .likedArtists:
+                        NavigationStack {
+                            LikedArtistsView(tracks: state.queue) { artist in
+                                extrasSheet = nil
+                                onArtistClick(artist)
+                            }
+                        }
+                    case .equalizer:
+                        NavigationStack { EqualizerView() }
+                    case .lyricsLook:
+                        NavigationStack { LyricsLookSettingsView() }
+                    }
+                }
+                .environment(\.lxPalette, lx)
             }
             .confirmationDialog("睡眠定时", isPresented: $showSleepSheet, titleVisibility: .visible) {
                 ForEach([15, 30, 45, 60, 90], id: \.self) { minVal in
@@ -823,6 +870,27 @@ struct FullPlayerView: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
+
+            Menu {
+                Button { extrasSheet = .songInfo } label: { Label("歌曲信息", systemImage: "info.circle") }
+                Button { extrasSheet = .artistAlbum } label: { Label("歌手 / 专辑", systemImage: "person.crop.rectangle.stack") }
+                Button { extrasSheet = .likedArtists } label: { Label("喜欢的歌手", systemImage: "heart.text.square") }
+                Button { extrasSheet = .equalizer } label: { Label("均衡器", systemImage: "slider.vertical.3") }
+                Button { extrasSheet = .lyricsLook } label: { Label("歌词外观", systemImage: "textformat") }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "ellipsis.circle")
+                    Text("更多").lineLimit(1)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(inkDim(0.82))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(inkDim(0.08))
+                .clipShape(Capsule())
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("更多功能")
         }
     }
 
@@ -877,6 +945,9 @@ struct FullPlayerView: View {
                     .animation(.easeOut(duration: 0.35), value: idx)
                     .onTapGesture { LXHaptics.light(); withAnimation(LXMotion.stage) { showLyrics = true } }
             }
+            AudioLevelsView(isPlaying: state.isPlaying, barCount: 24, maxHeight: 22, color: inkDim(0.75))
+                .frame(height: 22)
+                .padding(.horizontal, 48)
             Spacer(minLength: 10)
         }
     }
@@ -902,6 +973,12 @@ struct FullPlayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture { LXHaptics.light(); withAnimation(LXMotion.stage) { showLyrics = false } }
+            } else if wordByWordLyrics {
+                WordLyricsView(
+                    lines: state.lyrics.lines,
+                    positionMs: progress.positionMs + state.lyricOffsetMs,
+                    isPlaying: state.isPlaying,
+                    onSeek: { onSeek($0) })
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
