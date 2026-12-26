@@ -57,6 +57,8 @@ struct GlassCard<Content: View>: View {
 
     var body: some View {
         content
+            // Frosted glass card: material blur + translucent tint.
+            .background(.ultraThinMaterial)
             .background(lx.surface)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(

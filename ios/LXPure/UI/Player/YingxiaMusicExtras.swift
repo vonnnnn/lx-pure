@@ -170,6 +170,7 @@ struct EqualizerView: View {
             }
         }
         .presentationDetents([.medium, .large])
+            .presentationBackground(.ultraThinMaterial)
         .presentationDragIndicator(.visible)
     }
 
@@ -508,6 +509,7 @@ struct SongInfoView: View {
             }
         }
         .presentationDetents([.medium, .large])
+            .presentationBackground(.ultraThinMaterial)
         .presentationDragIndicator(.visible)
     }
 

@@ -17,12 +17,15 @@ struct LxPurePalette: Equatable {
     let warning: Color
     let danger: Color
 
+    // Frosted-glass app-wide: surfaces are translucent tints over the
+    // blurred-cover backdrop (FrostedBackdropView in RootView), so every
+    // page reads as frosted glass instead of flat opaque panels.
     static let dark = LxPurePalette(
         isDark: true,
-        background: Color(hex: 0x0A0B0F),
-        surface: Color(hex: 0x13151D),
-        surfaceElevated: Color(hex: 0x1B1E29),
-        glassSurface: Color(hex: 0x171A24, alpha: 0.86),
+        background: Color(hex: 0x0A0B0F, alpha: 0.62),
+        surface: Color(hex: 0x13151D, alpha: 0.55),
+        surfaceElevated: Color(hex: 0x1B1E29, alpha: 0.66),
+        glassSurface: Color(hex: 0x171A24, alpha: 0.45),
         hairline: Color.white.opacity(0.10),
         textPrimary: Color(hex: 0xF8FAFC),
         textSecondary: Color(hex: 0x94A3B8),
@@ -37,10 +40,10 @@ struct LxPurePalette: Equatable {
 
     static let light = LxPurePalette(
         isDark: false,
-        background: Color(hex: 0xF5F6FA),
-        surface: Color(hex: 0xFFFFFF),
-        surfaceElevated: Color(hex: 0xFFFFFF),
-        glassSurface: Color.white.opacity(0.92),
+        background: Color(hex: 0xF5F6FA, alpha: 0.60),
+        surface: Color.white.opacity(0.55),
+        surfaceElevated: Color.white.opacity(0.68),
+        glassSurface: Color.white.opacity(0.45),
         hairline: Color(hex: 0x0F172A, alpha: 0.08),
         textPrimary: Color(hex: 0x0F172A),
         textSecondary: Color(hex: 0x475569),

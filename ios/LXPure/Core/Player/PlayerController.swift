@@ -2828,7 +2828,7 @@ final class PlayerController: ObservableObject {
     /// advances lyrics （提前）; negative delays them （延后）.
     func adjustLyricOffset(by deltaMs: Int64) {
         guard let track = state.currentTrack else { return }
-        let next = min(max(state.lyricOffsetMs + deltaMs, -15_000), 15_000)
+        let next = min(max(state.lyricOffsetMs + deltaMs, -10_000), 10_000) // Yingxia offset limit ±10s
         state.lyricOffsetMs = next
         state.lyricOffsetIsManual = true
         var dict = UserDefaults.standard.dictionary(forKey: "lx.lyricOffsets") as? [String: Int] ?? [:]
@@ -2838,7 +2838,7 @@ final class PlayerController: ObservableObject {
         updateNowPlayingInfo()
     }
 
-    /// Drop the manual override and return to default auto-calibration.
+    /// Drop the manual override; lyrics read straight against the media clock again.
     func resetLyricOffsetToAuto() {
         guard let track = state.currentTrack else { return }
         var dict = UserDefaults.standard.dictionary(forKey: "lx.lyricOffsets") as? [String: Int] ?? [:]

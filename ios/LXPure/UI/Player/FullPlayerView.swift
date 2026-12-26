@@ -143,14 +143,6 @@ struct FullPlayerView: View {
     var body: some View {
         if let track = state.currentTrack {
             ZStack {
-                skinBackground(track: track)
-                    .allowsHitTesting(false)
-                    .id(skin)
-                    .transition(.asymmetric(
-                        insertion: .opacity.combined(with: .scale(scale: 1.04)),
-                        removal: .opacity))
-                    .animation(LXMotion.fade, value: skin)
-
                 VStack(spacing: 0) {
                     // Top handle & Header bar (swipe down works in BOTH cover and lyrics modes)
                     VStack(spacing: 10) {
@@ -577,11 +569,20 @@ struct FullPlayerView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(GeometryReader { geo in
-                Color.clear.onAppear { glassCanvasSize = geo.size }
-                    .onChange(of: geo.size) { glassCanvasSize = $0 }
-            })
-            .clipped()
+            // Skin backdrop lives in .background (not as a ZStack child) and
+            // there is no .clipped() on the player: the old layout clipped
+            // the ignoresSafeArea backdrop back to the safe-area frame,
+            // leaving black bars above the status bar and below the home
+            // indicator. As a background it fills the whole screen.
+            .background {
+                skinBackground(track: track)
+                    .allowsHitTesting(false)
+                    .id(skin)
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 1.04)),
+                        removal: .opacity))
+                    .animation(LXMotion.fade, value: skin)
+            }
             .simultaneousGesture(
                 SpatialTapGesture()
                     .onEnded { value in
@@ -645,6 +646,7 @@ struct FullPlayerView: View {
                 .environment(\.lxPalette, lx)
                 .preferredColorScheme(lx.isDark ? .dark : .light)
                 .presentationDetents([.medium, .large])
+            .presentationBackground(.ultraThinMaterial)
                 .presentationDragIndicator(.visible)
             }
             .sheet(item: $extrasSheet) { sheet in
@@ -702,19 +704,19 @@ struct FullPlayerView: View {
                 .environment(\.lxPalette, lx)
                 .preferredColorScheme(lx.isDark ? .dark : .light)
                 .presentationDetents([.medium, .large])
+            .presentationBackground(.ultraThinMaterial)
                 .presentationDragIndicator(.visible)
             }
         }
     }
 
 
-    /// "自动·提前2.0s" / "手动·延后3.0s" / "自动·同步".
+    /// "提前2.0s" / "延后3.0s" / "同步" (manual per-track offset only, Yingxia-style).
     /// Positive offset = lyrics appear earlier （提前）; negative = later （延后）.
     private var lyricOffsetStatusText: String {
-        let mode = state.lyricOffsetIsManual ? "手动" : "自动"
-        if state.lyricOffsetMs == 0 { return "\(mode)·同步" }
+        if state.lyricOffsetMs == 0 { return "同步" }
         let seconds = String(format: "%.1f", Double(abs(state.lyricOffsetMs)) / 1000.0)
-        return state.lyricOffsetMs > 0 ? "\(mode)·提前\(seconds)s" : "\(mode)·延后\(seconds)s"
+        return state.lyricOffsetMs > 0 ? "提前\(seconds)s" : "延后\(seconds)s"
     }
 
     private var lyricOffsetRow: some View {
@@ -747,7 +749,7 @@ struct FullPlayerView: View {
             .buttonStyle(PressableButtonStyle())
             if state.lyricOffsetIsManual {
                 Button { onResetLyricOffset() } label: {
-                    Text("恢复自动")
+                    Text("恢复同步")
                         .font(.system(size: 11, weight: .semibold))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -1091,18 +1093,19 @@ struct FullPlayerView: View {
             }
             .ignoresSafeArea()
         case .glass:
-            // Blurred-cover backdrop, rasterized once: thumbnail (200px) +
-            // blur + drawingGroup inside an Equatable view, so the 0.4s
-            // progress tick never re-renders or re-blurs it. (The old freeze
-            // was an infinite recursion in the artist row, fixed in 1.1.41 —
-            // not this blur.)
-            GeometryReader { geo in
-                GlassBackdropView(coverUrl: track.coverUrl,
-                                  width: geo.size.width,
-                                  height: geo.size.height)
-                    .equatable()
-            }
-            .ignoresSafeArea()
+            // Full-screen HD cover. GeometryReader here reported the
+            // safe-area size, so the cover stopped at the status bar /
+            // home indicator (black bars). Size it from the window bounds
+            // instead; the liquid-glass canvas is the same full-screen
+            // rect, so panelFrame (global) lines up with the scene.
+            let screen = UIScreen.main.bounds.size
+            GlassBackdropView(coverUrl: track.coverUrl,
+                              width: screen.width,
+                              height: screen.height)
+                .equatable()
+                .frame(width: screen.width, height: screen.height)
+                .ignoresSafeArea()
+                .onAppear { glassCanvasSize = screen }
         case .studio:
             // Ground lit from the top left (Yingxia StudioBackdrop).
             ZStack {
@@ -1128,16 +1131,18 @@ struct FullPlayerView: View {
                 // Real glass material on the clear pane (top), fading out
                 // where the near-black panel takes over below — material
                 // only composites over the already-rasterized backdrop.
+                // Frosted glass: real material blur over the cover across
+                // the whole slab (strongest up top), not just a clear pane.
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
                     .fill(.ultraThinMaterial)
                     .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                                  .init(color: .black.opacity(0.55), location: 0.22),
-                                                  .init(color: .clear, location: 0.48)],
+                                                  .init(color: .black.opacity(0.75), location: 0.35),
+                                                  .init(color: .black.opacity(0.45), location: 1)],
                                          startPoint: .top, endPoint: .bottom))
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
                     .fill(Color.white.opacity(0.08))
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
-                    .fill(Color.black.opacity(0.93))
+                    .fill(Color.black.opacity(0.82))
                     .mask(LinearGradient(stops: [.init(color: .black.opacity(0.18), location: 0),
                                                   .init(color: .black.opacity(0.28), location: 0.20),
                                                   .init(color: .black.opacity(0.55), location: 0.36),
@@ -1958,13 +1963,19 @@ private struct GlassPanelModifier<Fallback: View>: ViewModifier {
             }
             return content
                 .background {
-                    RoundedRectangle(cornerRadius: 34, style: .circular)
-                        .fill(Color.black.opacity(0.93))
-                        .mask(LinearGradient(stops: [.init(color: .black.opacity(0.18), location: 0),
-                                                      .init(color: .black.opacity(0.28), location: 0.20),
-                                                      .init(color: .black.opacity(0.55), location: 0.36),
-                                                      .init(color: .black, location: 0.54)],
-                                             startPoint: .top, endPoint: .bottom))
+                    ZStack {
+                        // Frosted glass under the liquid-glass lens: material
+                        // blur + a dark tint easing in, cover still visible.
+                        RoundedRectangle(cornerRadius: 34, style: .circular)
+                            .fill(.ultraThinMaterial)
+                        RoundedRectangle(cornerRadius: 34, style: .circular)
+                            .fill(Color.black.opacity(0.82))
+                            .mask(LinearGradient(stops: [.init(color: .black.opacity(0.18), location: 0),
+                                                          .init(color: .black.opacity(0.28), location: 0.20),
+                                                          .init(color: .black.opacity(0.55), location: 0.36),
+                                                          .init(color: .black, location: 0.54)],
+                                                 startPoint: .top, endPoint: .bottom))
+                    }
                 }
                 .liquidGlass(LiquidGlassLook.unread(dark: true, lastInk: nil),
                              scene: GlassBackdropView(coverUrl: track.coverUrl,

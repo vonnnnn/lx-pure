@@ -122,6 +122,17 @@ struct RootView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
+            // App-wide frosted glass: blurred current cover behind every
+            // page; translucent surface tints sit over it.
+            FrostedBackdropView(
+                coverUrl: playerController.state.currentTrack?.coverUrl,
+                palette: playerController.state.ambientPalette,
+                enabled: settingsStore.settings.fluidAmbientBackground,
+                isDark: effectivePalette.isDark
+            )
+            .equatable()
+            .allowsHitTesting(false)
+
             NavigationStack(path: $path) {
                 tabRootContent
                     .navigationDestination(for: AppRoute.self) { route in
@@ -332,6 +343,7 @@ struct RootView: View {
             .environment(\.lxPalette, effectivePalette)
             .preferredColorScheme(effectivePalette.isDark ? .dark : .light)
             .presentationDetents([.medium, .large])
+            .presentationBackground(.ultraThinMaterial)
         }
         .sheet(item: $addToPlaylistTrack) { track in
             addToPlaylistSheet(for: track)
@@ -422,6 +434,7 @@ struct RootView: View {
             .preferredColorScheme(effectivePalette.isDark ? .dark : .light)
             .interactiveDismissDisabled(!canDismissUpdateSheet)
             .presentationDetents([.fraction(0.78), .large])
+            .presentationBackground(.ultraThinMaterial)
             .presentationDragIndicator(.visible)
             .sheet(item: $shareFileItem) { item in
                 ActivityShareSheet(activityItems: [item.url])
@@ -857,6 +870,7 @@ struct RootView: View {
         .environment(\.lxPalette, effectivePalette)
         .preferredColorScheme(effectivePalette.isDark ? .dark : .light)
         .presentationDetents([.medium, .large])
+            .presentationBackground(.ultraThinMaterial)
     }
 
     private func navigateToQueueSource(_ source: PlaybackQueueSource) {
@@ -1023,6 +1037,7 @@ struct RootView: View {
         .environment(\.lxPalette, effectivePalette)
         .preferredColorScheme(effectivePalette.isDark ? .dark : .light)
         .presentationDetents([.medium, .large])
+            .presentationBackground(.ultraThinMaterial)
     }
 
     private func saveOnlinePlaylistToLibrary(_ detail: PlaylistDetailResult) {

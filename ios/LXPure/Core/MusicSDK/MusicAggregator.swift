@@ -293,17 +293,29 @@ final class MusicAggregator: Sendable {
 
     struct LyricFetchResult {
         let lyrics: ParsedLyrics
-        /// Default auto-calibration (ms). Positive = show lyrics earlier.
-        /// Derived from lyric-source vs audio duration: a longer lyric-source
-        /// cut usually has a longer intro, so its timestamps run late.
+        /// Always 0. Lyric alignment follows Yingxia / mainstream players:
+        /// timestamps are read straight against the media clock, the only
+        /// offsets are the LRC `[offset:]` tag (applied at parse time) and
+        /// the listener's manual per-track offset. The previous
+        /// duration-difference "auto-calibration" (added with the player
+        /// skins) shifted every line by up to ±6s whenever the lyric
+        /// source's catalog duration differed from the audio's — a
+        /// duration gap usually sits in the outro, not the intro, so it
+        /// knocked otherwise-synced lyrics out of sync.
         let autoOffsetMs: Int64
     }
 
-    static func autoLyricOffsetMs(track: Track, candidate: Track) -> Int64 {
-        guard track.durationMs > 0, candidate.durationMs > 0 else { return 0 }
-        let diff = candidate.durationMs - track.durationMs
-        guard abs(diff) >= 800, abs(diff) <= 6_000 else { return 0 }
-        return diff
+    /// Yingxia MusicMatching.durationTolerance: two durations are the same
+    /// recording within max(3s, 2%). Lyrics from a cut outside that are a
+    /// different edit with its own timing — don't take them.
+    static func lyricDurationToleranceMs(durationMs: Int64) -> Int64 {
+        max(3_000, durationMs * 2 / 100)
+    }
+
+    static func isSameCutForLyrics(track: Track, candidate: Track) -> Bool {
+        guard track.durationMs > 0, candidate.durationMs > 0 else { return true }
+        return abs(track.durationMs - candidate.durationMs)
+            <= lyricDurationToleranceMs(durationMs: max(track.durationMs, candidate.durationMs))
     }
 
     func fetchLyrics(for track: Track, resolvedTrack: Track? = nil) async -> ParsedLyrics {
@@ -330,10 +342,9 @@ final class MusicAggregator: Sendable {
 
         for cand in crossPlatformCandidates {
             if Task.isCancelled { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
-            // Different-duration version (intro/outro edit) drifts lyrics by
-            // seconds; accept up to 6s cut difference and auto-calibrate the offset.
-            if track.durationMs > 0, cand.durationMs > 0,
-               abs(track.durationMs - cand.durationMs) > 6_000 {
+            // Different-duration version is a different edit with its own
+            // lyric timing (Yingxia same-recording tolerance).
+            if !Self.isSameCutForLyrics(track: track, candidate: cand) {
                 continue
             }
             guard let key = Self.lyricAttemptKey(for: cand),
@@ -341,7 +352,7 @@ final class MusicAggregator: Sendable {
                 continue
             }
             let res = await fetchDirectLyrics(for: cand)
-            if !res.isEmpty { return LyricFetchResult(lyrics: res, autoOffsetMs: Self.autoLyricOffsetMs(track: track, candidate: cand)) }
+            if !res.isEmpty { return LyricFetchResult(lyrics: res, autoOffsetMs: 0) }
         }
         if Task.isCancelled { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
 
@@ -370,16 +381,17 @@ final class MusicAggregator: Sendable {
         }
         if Task.isCancelled { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
 
+        let durationTolerance = Self.lyricDurationToleranceMs(durationMs: track.durationMs)
         let wyMatches = wyCandidates.filter { cand in
             guard let key = Self.lyricAttemptKey(for: cand),
                   !attemptedKeys.contains(key) else { return false }
-            return Self.isTrackMatch(track, cand, maxDurationDiffMs: 6_000)
+            return Self.isTrackMatch(track, cand, maxDurationDiffMs: durationTolerance)
         }.prefix(2)
 
         let txMatches = txCandidates.filter { cand in
             guard let key = Self.lyricAttemptKey(for: cand),
                   !attemptedKeys.contains(key) else { return false }
-            return Self.isTrackMatch(track, cand, maxDurationDiffMs: 6_000)
+            return Self.isTrackMatch(track, cand, maxDurationDiffMs: durationTolerance)
         }.prefix(2)
 
         for cand in wyMatches {
@@ -388,7 +400,7 @@ final class MusicAggregator: Sendable {
                 attemptedKeys.insert(key)
             }
             let res = await netEase.getLyric(songmid: cand.songmid)
-            if !res.isEmpty { return LyricFetchResult(lyrics: res, autoOffsetMs: Self.autoLyricOffsetMs(track: track, candidate: cand)) }
+            if !res.isEmpty { return LyricFetchResult(lyrics: res, autoOffsetMs: 0) }
         }
         for cand in txMatches {
             if Task.isCancelled { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
@@ -396,7 +408,7 @@ final class MusicAggregator: Sendable {
                 attemptedKeys.insert(key)
             }
             let res = await qq.getLyric(songmid: cand.songmid)
-            if !res.isEmpty { return LyricFetchResult(lyrics: res, autoOffsetMs: Self.autoLyricOffsetMs(track: track, candidate: cand)) }
+            if !res.isEmpty { return LyricFetchResult(lyrics: res, autoOffsetMs: 0) }
         }
         return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0)
     }
