@@ -2847,8 +2847,10 @@ final class PlayerController: ObservableObject {
                 self.state.lyrics = ParsedLyrics()
             }
             self.state.isLoadingLyrics = false
-            self.lastNowPlayingLyricText = nil
-            self.updateNowPlayingInfo()
+            // Lyrics may arrive well after a restored session started playing;
+            // re-align to the live position and rebuild the boundary timer
+            // instead of trusting the restored/stale progress value.
+            self.realignLyricsToLivePosition()
         }
     }
 
@@ -3237,9 +3239,14 @@ final class PlayerController: ObservableObject {
                                 let resumePlay = self.isRestartingForPlay || self.state.isPlaying
                                 self.isRestartingForPlay = false
                                 guard let observedItem, self.player.currentItem == observedItem else { return }
-                                self.progress.positionMs = clampedTarget
-                                self.state.positionMs = clampedTarget
-                                self.pendingResumePositionMs = clampedTarget
+                                // Seek landed within tolerance, not exactly on target:
+                                // align progress/lyrics to where audio actually is.
+                                let landedSec = self.player.currentTime().seconds
+                                let landedMs = (landedSec.isFinite && landedSec >= 0)
+                                    ? Int64(landedSec * 1000.0) : clampedTarget
+                                self.progress.positionMs = landedMs
+                                self.state.positionMs = landedMs
+                                self.pendingResumePositionMs = landedMs
                                 if resumePlay {
                                     self.wantsPlayback = true
                                     self.activateAudioSession()
@@ -3418,6 +3425,35 @@ final class PlayerController: ObservableObject {
         return text.isEmpty ? nil : text
     }
 
+    /// Re-align lyric timeline with the player's real position and rebuild the
+    /// boundary timer. Needed after session restore (kill + relaunch): the
+    /// initial seek lands within its tolerance, not exactly on the restored
+    /// position, and lyrics finish loading after playback has already moved,
+    /// so progress/lyrics drift apart until something re-syncs them.
+    private func realignLyricsToLivePosition(fallbackMs: Int64? = nil) {
+        if player.currentItem != nil, pendingInitialSeekMs == nil, !isSeeking {
+            let liveSec = player.currentTime().seconds
+            if liveSec.isFinite && liveSec >= 0 {
+                let liveMs = Int64(liveSec * 1000.0)
+                progress.positionMs = liveMs
+                state.positionMs = liveMs
+                pendingResumePositionMs = liveMs
+            } else if let fallbackMs {
+                progress.positionMs = fallbackMs
+                state.positionMs = fallbackMs
+                pendingResumePositionMs = fallbackMs
+            }
+        } else if let fallbackMs {
+            progress.positionMs = fallbackMs
+            state.positionMs = fallbackMs
+            pendingResumePositionMs = fallbackMs
+        }
+        lastNowPlayingLyricText = nil
+        // updateNowPlayingInfo cancels and rebuilds the lyric boundary timer
+        // from the live position.
+        updateNowPlayingInfo()
+    }
+
     /// The periodic time observer only ticks every 0.4s, so checking the lyric
     /// line there makes the island / lock screen (and the in-app highlight,
     /// which reads progress.positionMs) lag the sung line by up to 0.4s.
@@ -3427,7 +3463,13 @@ final class PlayerController: ObservableObject {
     private func scheduleLyricBoundaryUpdate() {
         lyricBoundaryTask?.cancel()
         lyricBoundaryTask = nil
-        guard player.timeControlStatus == .playing,
+        // Allow waiting-to-play too: after a restored session the player may
+        // still be buffering when lyrics land, and dropping the timer here
+        // left the island/lock-screen lyric stale until the next line change
+        // happened to be noticed by the 0.4s observer. The fire handler
+        // re-syncs from live position and reschedules, so an early fire
+        // during a stall self-corrects instead of advancing the line.
+        guard player.timeControlStatus != .paused,
               player.currentItem != nil,
               pendingInitialSeekMs == nil,
               !isSeeking,
