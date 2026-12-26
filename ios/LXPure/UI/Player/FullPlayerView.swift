@@ -498,8 +498,12 @@ struct FullPlayerView: View {
                         SpatialTapGesture().onEnded { value in
                             guard skin == .glass else { return }
                             let now = Date()
-                            glassRipples = Array(glassRipples.filter { now.timeIntervalSince($0.start) < 1.2 }.suffix(3))
+                            glassRipples = Array(glassRipples.filter { now.timeIntervalSince($0.start) < 1.2 }.suffix(2))
                                 + [(point: value.location, start: now)]
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 1_300_000_000)
+                                glassRipples.removeAll { Date().timeIntervalSince($0.start) >= 1.2 }
+                            }
                         }
                     )
                 }
@@ -917,11 +921,12 @@ struct FullPlayerView: View {
             GeometryReader { geo in
                 ZStack(alignment: .top) {
                     Color.black
-                    AlbumArtworkView(url: track.coverUrl, size: max(geo.size.width, geo.size.height), cornerRadius: 0, isThumbnail: false)
+                    AlbumArtworkView(url: track.coverUrl, size: 160, cornerRadius: 0, isThumbnail: true)
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
-                        .blur(radius: 20)
+                        .blur(radius: 18)
                         .saturation(1.2)
+                        .drawingGroup()
                     AlbumArtworkView(url: track.coverUrl, size: geo.size.width, cornerRadius: 0, isThumbnail: false)
                         .frame(width: geo.size.width, height: geo.size.width)
                         .clipped()
@@ -957,7 +962,7 @@ struct FullPlayerView: View {
         case .glass:
             ZStack {
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                    .fill(Color.white.opacity(0.10))
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
                     .fill(Color.black.opacity(0.93))
                     .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
@@ -1021,7 +1026,7 @@ struct FullPlayerView: View {
 
     /// A tap on the glass slab ripples it like water (Yingxia Glass).
     private var glassRippleOverlay: some View {
-        TimelineView(.animation(paused: glassRipples.isEmpty)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: glassRipples.isEmpty)) { context in
             Canvas { ctx, _ in
                 for wave in glassRipples {
                     let age = context.date.timeIntervalSince(wave.start)
@@ -1034,7 +1039,6 @@ struct FullPlayerView: View {
                     ctx.stroke(ring, with: .color(.white.opacity(0.14 * fade)), lineWidth: 1)
                 }
             }
-            .blur(radius: 1.5)
         }
         .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
         .allowsHitTesting(false)

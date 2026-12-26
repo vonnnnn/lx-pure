@@ -1291,15 +1291,21 @@ final class PlayerController: ObservableObject {
         guard force || remaining <= 3 else { return }
         let seeds = Array(heartSeedArtists().prefix(4))
         guard !seeds.isEmpty else { return }
+        let aggregator = musicAggregator
         heartModeTask = Task { [weak self] in
             guard let self else { return }
             defer { self.heartModeTask = nil }
-            var candidates: [Track] = []
-            for seed in seeds {
-                if Task.isCancelled { return }
-                let results = await self.musicAggregator.searchAggregated(query: seed, limitPerPlatform: 8)
-                candidates.append(contentsOf: results)
-            }
+            // Search off the main actor: PlayerController is @MainActor, and
+            // aggregated search parsing must never block the UI / startup.
+            let candidates: [Track] = await Task.detached(priority: .utility) {
+                var all: [Track] = []
+                for seed in seeds {
+                    if Task.isCancelled { break }
+                    all.append(contentsOf: await aggregator.searchAggregated(query: seed, limitPerPlatform: 8))
+                }
+                return all
+            }.value
+            if Task.isCancelled { return }
             guard !Task.isCancelled, self.state.heartModeEnabled else { return }
             let variantKeywords = ["伴奏", "翻唱", "纯音乐", "钢琴版", "吉他版", "remix", "dj版",
                                    "现场版", "live版", "加速版", "慢速版", "铃声", "karaoke",
