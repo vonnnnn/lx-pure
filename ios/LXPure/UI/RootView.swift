@@ -181,8 +181,8 @@ struct RootView: View {
             .padding(.bottom, 8)
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .animation(.easeInOut(duration: 0.22), value: activeToast?.id)
-            .animation(.spring(response: 0.48, dampingFraction: 0.95), value: path.isEmpty)
-            .animation(.spring(response: 0.48, dampingFraction: 0.95), value: playerController.state.currentTrack?.id)
+            .animation(.spring(response: 0.52, dampingFraction: 0.88), value: path.isEmpty)
+            .animation(.spring(response: 0.52, dampingFraction: 0.88), value: playerController.state.currentTrack?.id)
         }
         .environment(\.lxPalette, effectivePalette)
         .preferredColorScheme(settingsStore.settings.themeMode.preferredColorScheme)
@@ -554,7 +554,7 @@ struct RootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.spring(response: 0.46, dampingFraction: 0.95), value: activeTab)
+        .animation(.spring(response: 0.5, dampingFraction: 0.86), value: activeTab)
         .background {
             FluidAmbientBackground(
                 palette: playerController.state.ambientPalette,
@@ -834,7 +834,7 @@ struct RootView: View {
                 Button {
                     guard tab != activeTab else { return }
                     visitedTabs.insert(tab)
-                    withAnimation(.spring(response: 0.46, dampingFraction: 0.95)) {
+                    withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) {
                         activeTab = tab
                     }
                 } label: {
@@ -945,7 +945,7 @@ struct RootView: View {
         isPlayerExpanded = false
         path.removeAll()
         visitedTabs.insert(.search)
-        withAnimation(.spring(response: 0.46, dampingFraction: 0.95)) {
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) {
             activeTab = .search
         }
         searchRequestSeq += 1
