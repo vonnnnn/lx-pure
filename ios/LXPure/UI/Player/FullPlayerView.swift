@@ -25,6 +25,32 @@ enum PlayerSkinStyle: String, CaseIterable {
     }
 }
 
+/// Shared motion language for the player: one spring for skin morphs,
+/// one for press feedback, so every transition feels like the same app.
+enum LXMotion {
+    static let skin = Animation.spring(response: 0.55, dampingFraction: 0.84)
+    static let stage = Animation.spring(response: 0.5, dampingFraction: 0.86)
+    static let press = Animation.spring(response: 0.32, dampingFraction: 0.62)
+    static let fade = Animation.easeInOut(duration: 0.45)
+}
+
+enum LXHaptics {
+    static func selection() { UISelectionFeedbackGenerator().selectionChanged() }
+    static func light() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    static func medium() { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+}
+
+/// Elastic press: quick squash with a springy release (mainstream-player feel).
+struct PressableButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.92
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(LXMotion.press, value: configuration.isPressed)
+    }
+}
+
 private struct ArtistPickerData: Identifiable, Equatable {
     let id = UUID()
     let trackTitle: String
@@ -109,6 +135,11 @@ struct FullPlayerView: View {
         if let track = state.currentTrack {
             ZStack {
                 skinBackground(track: track)
+                    .id(skin)
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 1.04)),
+                        removal: .opacity))
+                    .animation(LXMotion.fade, value: skin)
 
                 VStack(spacing: 0) {
                     // Top handle & Header bar (swipe down works in BOTH cover and lyrics modes)
@@ -125,6 +156,7 @@ struct FullPlayerView: View {
                                     .foregroundColor(inkDim(0.88))
                                     .frame(width: 38, height: 38)
                             }
+                            .buttonStyle(PressableButtonStyle(scale: 0.88))
                             .accessibilityLabel("收起播放器")
 
                             Spacer()
@@ -149,7 +181,7 @@ struct FullPlayerView: View {
                                 .background(inkDim(0.14))
                                 .clipShape(Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressableButtonStyle())
                             .layoutPriority(1)
 
                             Spacer(minLength: 8)
@@ -169,7 +201,7 @@ struct FullPlayerView: View {
                                 .background(state.heartModeEnabled ? Color(hex: 0xFB7185).opacity(0.22) : inkDim(0.14))
                                 .clipShape(Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressableButtonStyle())
                             .accessibilityLabel(state.heartModeEnabled ? "关闭心动模式" : "开启心动模式")
 
                             Button {
@@ -200,28 +232,36 @@ struct FullPlayerView: View {
                     Group {
                         if showLyrics {
                             lyricsStageView
-                                .transition(.opacity)
+                                .transition(.asymmetric(
+                                    insertion: .opacity.combined(with: .offset(y: 26)).combined(with: .scale(scale: 0.985)),
+                                    removal: .opacity.combined(with: .offset(y: -14))))
                         } else {
                             artworkStageView(track: track)
-                                .transition(.opacity)
+                                .transition(.asymmetric(
+                                    insertion: .opacity.combined(with: .offset(y: -18)).combined(with: .scale(scale: 0.97)),
+                                    removal: .opacity.combined(with: .offset(y: 16)).combined(with: .scale(scale: 0.985))))
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
-                    .animation(.easeInOut(duration: 0.25), value: showLyrics)
+                    .animation(LXMotion.stage, value: showLyrics)
 
                     // Track info + Favorite + Download + Lyrics toggle
                     VStack(spacing: 14) {
                         if skin == .glass && !showLyrics {
                             glassSlabHeader(track: track)
+                                .transition(.opacity.combined(with: .offset(y: -10)))
                         }
                         if skin == .studio && !showLyrics {
                             studioModeCards(track: track)
+                                .transition(.opacity.combined(with: .offset(y: -10)))
                         }
                         HStack(alignment: .center, spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(track.title)
                                     .font(.system(size: skin == .glass ? 26 : 21, weight: .bold))
+                                    .tracking(-0.3)
+                                    .animation(LXMotion.skin, value: skin)
                                     .foregroundColor(ink)
                                     .lineLimit(skin == .glass ? 2 : 1)
                                     .minimumScaleFactor(0.7)
@@ -252,13 +292,16 @@ struct FullPlayerView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                             Button {
-                                onToggleFavorite(track)
+                                LXHaptics.light(); onToggleFavorite(track)
                             } label: {
                                 Image(systemName: isFavorite ? "heart.fill" : "heart")
                                     .font(.system(size: 21))
                                     .foregroundColor(isFavorite ? Color(hex: 0xFB7185) : inkDim(0.82))
+                                    .scaleEffect(isFavorite ? 1.12 : 1)
+                                    .animation(.spring(response: 0.35, dampingFraction: 0.45), value: isFavorite)
                                     .frame(width: 38, height: 38)
                             }
+                            .buttonStyle(PressableButtonStyle(scale: 0.88))
                             .accessibilityLabel(isFavorite ? "取消喜欢" : "添加到我喜欢的")
                         }
 
@@ -281,6 +324,7 @@ struct FullPlayerView: View {
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .transition(.opacity.combined(with: .offset(y: 12)))
                         }
                         // Progress Slider
                         VStack(spacing: 6) {
@@ -414,21 +458,23 @@ struct FullPlayerView: View {
                                     .foregroundColor(inkDim(0.82))
                                     .frame(width: skin == .glass ? 38 : 44, height: skin == .glass ? 38 : 44)
                             }
+                            .buttonStyle(PressableButtonStyle(scale: 0.88))
                             .accessibilityLabel(state.repeatMode.label)
 
                             Spacer()
 
-                            Button(action: onPrevious) {
+                            Button { LXHaptics.light(); onPrevious() } label: {
                                 Image(systemName: "backward.fill")
                                     .font(.system(size: skin == .studio ? 18.7 : 24, weight: .semibold))
                                     .foregroundColor(state.canSkipPrevious ? ink : inkDim(0.44))
                                     .frame(width: skin == .studio ? 56 : 50, height: skin == .studio ? 56 : 50)
                             }
+                            .buttonStyle(PressableButtonStyle(scale: 0.88))
                             .accessibilityLabel(state.canSkipPrevious ? "上一首" : "上一首（重新播放当前曲目）")
 
                             Spacer()
 
-                            Button(action: onTogglePlayPause) {
+                            Button { LXHaptics.medium(); onTogglePlayPause() } label: {
                                 ZStack {
                                     Circle()
                                         .fill(skin == .studio ? ink : .white)
@@ -439,22 +485,27 @@ struct FullPlayerView: View {
                                             .tint(skin == .studio ? .white : .black)
                                     } else {
                                         Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
+                                            .id(state.isPlaying)
+                                            .transition(.opacity.combined(with: .scale(scale: 0.6)))
                                             .font(.system(size: 27, weight: .bold))
                                             .foregroundColor(skin == .studio ? .white : Color(hex: 0x090B10))
                                             .offset(x: state.isPlaying ? 0 : 2)
                                     }
                                 }
                             }
+                            .buttonStyle(PressableButtonStyle(scale: 0.9))
+                            .animation(LXMotion.press, value: state.isPlaying)
                             .accessibilityLabel(state.isBuffering ? "正在缓冲，点击暂停" : (state.isPlaying ? "暂停" : "播放"))
 
                             Spacer()
 
-                            Button(action: onNext) {
+                            Button { LXHaptics.light(); onNext() } label: {
                                 Image(systemName: "forward.fill")
                                     .font(.system(size: skin == .studio ? 18.7 : 24, weight: .semibold))
                                     .foregroundColor(state.canSkipNext ? ink : inkDim(0.44))
                                     .frame(width: skin == .studio ? 56 : 50, height: skin == .studio ? 56 : 50)
                             }
+                            .buttonStyle(PressableButtonStyle(scale: 0.88))
                             .accessibilityLabel(state.canSkipNext ? "下一首" : "下一首（重新播放当前曲目）")
 
                             Spacer()
@@ -465,6 +516,7 @@ struct FullPlayerView: View {
                                     .foregroundColor(inkDim(0.82))
                                     .frame(width: skin == .glass ? 38 : 44, height: skin == .glass ? 38 : 44)
                             }
+                            .buttonStyle(PressableButtonStyle(scale: 0.88))
                             .accessibilityLabel("播放队列")
                         }
                         .padding(.vertical, 4)
@@ -473,6 +525,7 @@ struct FullPlayerView: View {
                         // never squeezes the utility buttons into a ball.
                         if showLyrics {
                             lyricOffsetRow
+                                .transition(.opacity.combined(with: .offset(y: 8)))
                         }
 
                         // Bottom Utility Bar (Lyrics / Translation / Playlist / Download).
@@ -488,6 +541,7 @@ struct FullPlayerView: View {
                         if skin == .glass && !showLyrics {
                             glassLyricLines
                                 .padding(.bottom, 12)
+                                .transition(.opacity.combined(with: .offset(y: 10)))
                         }
                     }
                     .padding(.horizontal, skin == .standard ? 24 : 20)
@@ -495,6 +549,8 @@ struct FullPlayerView: View {
                     .background { skinPanelBackground }
                     .padding(.horizontal, skin == .standard ? 0 : 12)
                     .padding(.bottom, skin == .standard ? 0 : 10)
+                    .animation(LXMotion.skin, value: skin)
+                    .animation(LXMotion.stage, value: showLyrics)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -616,7 +672,7 @@ struct FullPlayerView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
             Text(lyricOffsetStatusText)
                 .font(.system(size: 11, weight: .bold))
                 .foregroundColor(state.lyricOffsetMs == 0 && !state.lyricOffsetIsManual
@@ -629,7 +685,7 @@ struct FullPlayerView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
             if state.lyricOffsetIsManual {
                 Button { onResetLyricOffset() } label: {
                     Text("恢复自动")
@@ -637,7 +693,7 @@ struct FullPlayerView: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableButtonStyle())
             }
         }
         .foregroundColor(inkDim(0.85))
@@ -653,7 +709,8 @@ struct FullPlayerView: View {
             Menu {
                 ForEach(PlayerSkinStyle.allCases, id: \.self) { style in
                     Button {
-                        withAnimation(.easeInOut(duration: 0.3)) { skinRaw = style.rawValue }
+                        LXHaptics.selection()
+                                withAnimation(LXMotion.skin) { skinRaw = style.rawValue }
                     } label: {
                         Label(style.label, systemImage: skin == style ? "checkmark" : style.symbol)
                     }
@@ -674,7 +731,8 @@ struct FullPlayerView: View {
             .accessibilityLabel("播放器样式，当前\(skin.label)")
 
             Button {
-                showLyrics.toggle()
+                LXHaptics.light()
+                withAnimation(LXMotion.stage) { showLyrics.toggle() }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "quote.bubble")
@@ -754,13 +812,18 @@ struct FullPlayerView: View {
             GeometryReader { geo in
                 let artSize = min(geo.size.width - 32, geo.size.height - 24, skin == .studio ? 296 : 330)
                 skinStageArtwork(track: track, size: max(artSize, 80))
+                .id(skin)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.9)).combined(with: .offset(y: 14)),
+                    removal: .opacity.combined(with: .scale(scale: 1.05)).combined(with: .offset(y: -10))))
                 .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+                .animation(LXMotion.skin, value: skin)
                 .scaleEffect(state.isPlaying ? 1.0 : 0.90)
                 .animation(.spring(response: 0.45, dampingFraction: 0.72), value: state.isPlaying)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .contentShape(Rectangle())
-            .onTapGesture { showLyrics = true }
+            .onTapGesture { LXHaptics.light(); withAnimation(LXMotion.stage) { showLyrics = true } }
             .gesture(
                 DragGesture(minimumDistance: 36)
                     .onEnded { value in
@@ -787,7 +850,12 @@ struct FullPlayerView: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 28)
-                    .onTapGesture { showLyrics = true }
+                    .id(idx)
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .offset(y: 8)),
+                        removal: .opacity.combined(with: .offset(y: -8))))
+                    .animation(.easeOut(duration: 0.35), value: idx)
+                    .onTapGesture { LXHaptics.light(); withAnimation(LXMotion.stage) { showLyrics = true } }
             }
             Spacer(minLength: 10)
         }
@@ -813,7 +881,7 @@ struct FullPlayerView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
-                .onTapGesture { showLyrics = false }
+                .onTapGesture { LXHaptics.light(); withAnimation(LXMotion.stage) { showLyrics = false } }
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
@@ -840,7 +908,9 @@ struct FullPlayerView: View {
                                     isUserScrollingLyrics = false
                                     onSeek(line.timeMs)
                                 }
-                                .animation(.easeOut(duration: 0.2), value: isActive)
+                                .opacity(isActive ? 1 : 0.82)
+                                .offset(x: isActive ? 0 : -2)
+                                .animation(.spring(response: 0.45, dampingFraction: 0.85), value: isActive)
                             }
                             Spacer().frame(height: 120)
                         }
@@ -988,6 +1058,7 @@ struct FullPlayerView: View {
                                                  startPoint: .top, endPoint: .bottom),
                                   lineWidth: 1)
             }
+            .shadow(color: .black.opacity(0.35), radius: 28, y: 14)
         case .studio:
             RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(LinearGradient(colors: [Color(white: 0.995), Color(white: 0.965)],
@@ -1034,7 +1105,7 @@ struct FullPlayerView: View {
                 .frame(height: 30)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
             .accessibilityLabel("播放队列")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1166,7 +1237,7 @@ struct FullPlayerView: View {
                         }
                         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: on)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableButtonStyle())
                 .accessibilityLabel(title)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
@@ -1355,7 +1426,7 @@ private struct PlayerArtistAlbumRow: View, Equatable {
                     .frame(minWidth: 34, maxWidth: artistCap, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableButtonStyle())
                 .layoutPriority(1)
                 .accessibilityLabel("搜索歌手 \(singleArtist)")
 
@@ -1390,7 +1461,7 @@ private struct PlayerArtistAlbumRow: View, Equatable {
                 .padding(.vertical, 3)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
             .accessibilityLabel("查看全部 \(artists.count) 位歌手")
         } else {
             let visibleArtists = Array(artists.prefix(plan.visibleCount))
@@ -1413,7 +1484,7 @@ private struct PlayerArtistAlbumRow: View, Equatable {
                             .padding(.vertical, 3)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableButtonStyle())
                     .layoutPriority(isTruncatedFirst ? 0 : 1)
                     .accessibilityLabel("搜索歌手 \(artistName)")
                 }
@@ -1441,7 +1512,7 @@ private struct PlayerArtistAlbumRow: View, Equatable {
                         .padding(.vertical, 3)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableButtonStyle())
                     .layoutPriority(2)
                     .accessibilityLabel("展开查看全部 \(artists.count) 位歌手")
                 } else if plan.showAlbum && !trimmedAlbum.isEmpty {
@@ -1521,7 +1592,7 @@ private struct ArtistPickerSheetView: View {
                             .padding(.vertical, 11)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressableButtonStyle())
                         .accessibilityLabel("搜索歌手 \(artistName)")
                     }
                 }
@@ -1588,7 +1659,7 @@ private struct QualityAndSourceSheetView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableButtonStyle())
                 }
 
                 if !track.isLocal && !readySources.isEmpty {
@@ -1622,7 +1693,7 @@ private struct QualityAndSourceSheetView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableButtonStyle())
                     .padding(.bottom, 4)
 
                     ForEach(readySources) { src in
@@ -1654,7 +1725,7 @@ private struct QualityAndSourceSheetView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressableButtonStyle())
                     }
                 }
             }
