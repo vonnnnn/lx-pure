@@ -208,6 +208,7 @@ struct RootView: View {
                     onCycleRepeat: { playerController.cycleRepeatMode() },
                     onToggleHeartMode: { playerController.toggleHeartMode() },
                     onAdjustLyricOffset: { playerController.adjustLyricOffset(by: $0) },
+                    onResetLyricOffset: { playerController.resetLyricOffsetToAuto() },
                     onToggleFavorite: { track in
                         let added = libraryStore.toggleFavorite(track)
                         showToast(added ? "已添加到我喜欢的" : "已取消喜欢")

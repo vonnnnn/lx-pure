@@ -33,9 +33,12 @@ struct PlayerState: Equatable {
     var activeStreamSourceId: String? = nil
     var lyrics: ParsedLyrics = ParsedLyrics()
     var isLoadingLyrics: Bool = false
-    /// Per-track manual lyric calibration (ms). Positive = lyrics show earlier
-    /// (fixes lyrics lagging the sung line, e.g. audio/lyric version mismatch).
+    /// Effective lyric calibration (ms). Positive = lyrics show earlier （提前）,
+    /// negative = lyrics show later （延后）. Defaults to the auto estimate from
+    /// the lyric source; a manual adjustment overrides it per track.
     var lyricOffsetMs: Int64 = 0
+    var lyricAutoOffsetMs: Int64 = 0
+    var lyricOffsetIsManual: Bool = false
     var ambientPalette: AmbientPalette = .default
     var sleepTimerRemainingMs: Int64? = nil
     var canSkipPrevious: Bool = false
@@ -2813,21 +2816,37 @@ final class PlayerController: ObservableObject {
         loadLyricsAsync(for: track, resolvedTrack: resolvedTrack)
     }
 
-    /// Manual lyric offset calibration, persisted per track.
+    /// Manual lyric offset calibration, persisted per track. Positive delta
+    /// advances lyrics （提前）; negative delays them （延后）.
     func adjustLyricOffset(by deltaMs: Int64) {
         guard let track = state.currentTrack else { return }
         let next = min(max(state.lyricOffsetMs + deltaMs, -15_000), 15_000)
         state.lyricOffsetMs = next
+        state.lyricOffsetIsManual = true
         var dict = UserDefaults.standard.dictionary(forKey: "lx.lyricOffsets") as? [String: Int] ?? [:]
-        if next == 0 { dict.removeValue(forKey: track.id) } else { dict[track.id] = Int(next) }
+        dict[track.id] = Int(next)
         UserDefaults.standard.set(dict, forKey: "lx.lyricOffsets")
         lastNowPlayingLyricText = nil
         updateNowPlayingInfo()
     }
 
+    /// Drop the manual override and return to default auto-calibration.
+    func resetLyricOffsetToAuto() {
+        guard let track = state.currentTrack else { return }
+        var dict = UserDefaults.standard.dictionary(forKey: "lx.lyricOffsets") as? [String: Int] ?? [:]
+        dict.removeValue(forKey: track.id)
+        UserDefaults.standard.set(dict, forKey: "lx.lyricOffsets")
+        state.lyricOffsetIsManual = false
+        state.lyricOffsetMs = state.lyricAutoOffsetMs
+        lastNowPlayingLyricText = nil
+        updateNowPlayingInfo()
+    }
+
     private func loadLyricsAsync(for track: Track, resolvedTrack: Track? = nil) {
-        let saved = (UserDefaults.standard.dictionary(forKey: "lx.lyricOffsets") as? [String: Int])?[track.id] ?? 0
-        state.lyricOffsetMs = Int64(saved)
+        let saved = (UserDefaults.standard.dictionary(forKey: "lx.lyricOffsets") as? [String: Int])?[track.id]
+        state.lyricAutoOffsetMs = 0
+        state.lyricOffsetIsManual = saved != nil
+        state.lyricOffsetMs = Int64(saved ?? 0)
         lyricTask?.cancel()
         let token = UUID()
         activeLyricToken = token
@@ -2844,21 +2863,28 @@ final class PlayerController: ObservableObject {
                 }
             }
 
-            var fetched = await self.musicAggregator.fetchLyrics(for: track, resolvedTrack: resolvedTrack)
+            var fetchedResult = await self.musicAggregator.fetchLyricsCalibrated(for: track, resolvedTrack: resolvedTrack)
+            var fetched = fetchedResult.lyrics
             guard !Task.isCancelled, self.state.currentTrack?.id == trackId else { return }
 
             if fetched.isEmpty,
                let latestResolved = self.activeResolvedTrack,
                latestResolved.id != trackId,
                latestResolved.id != resolvedTrack?.id {
-                let supplemental = await self.musicAggregator.fetchLyrics(for: track, resolvedTrack: latestResolved)
+                let supplementalResult = await self.musicAggregator.fetchLyricsCalibrated(for: track, resolvedTrack: latestResolved)
+                let supplemental = supplementalResult.lyrics
                 guard !Task.isCancelled, self.state.currentTrack?.id == trackId else { return }
                 fetched = supplemental
+                fetchedResult = supplementalResult
             }
 
             if !fetched.isEmpty {
                 self.lyricsLoadedForTrackId = trackId
                 self.state.lyrics = fetched
+                self.state.lyricAutoOffsetMs = fetchedResult.autoOffsetMs
+                if !self.state.lyricOffsetIsManual {
+                    self.state.lyricOffsetMs = fetchedResult.autoOffsetMs
+                }
             } else if self.state.lyrics.isEmpty {
                 self.lyricsLoadedForTrackId = nil
                 self.state.lyrics = ParsedLyrics()

@@ -291,16 +291,35 @@ final class MusicAggregator: Sendable {
         return await getPlaylistDetail(source: detected, idOrUrl: text)
     }
 
+    struct LyricFetchResult {
+        let lyrics: ParsedLyrics
+        /// Default auto-calibration (ms). Positive = show lyrics earlier.
+        /// Derived from lyric-source vs audio duration: a longer lyric-source
+        /// cut usually has a longer intro, so its timestamps run late.
+        let autoOffsetMs: Int64
+    }
+
+    static func autoLyricOffsetMs(track: Track, candidate: Track) -> Int64 {
+        guard track.durationMs > 0, candidate.durationMs > 0 else { return 0 }
+        let diff = candidate.durationMs - track.durationMs
+        guard abs(diff) >= 800, abs(diff) <= 6_000 else { return 0 }
+        return diff
+    }
+
     func fetchLyrics(for track: Track, resolvedTrack: Track? = nil) async -> ParsedLyrics {
+        await fetchLyricsCalibrated(for: track, resolvedTrack: resolvedTrack).lyrics
+    }
+
+    func fetchLyricsCalibrated(for track: Track, resolvedTrack: Track? = nil) async -> LyricFetchResult {
         var attemptedKeys = Set<String>()
 
         // Step 1: Original track direct fetch
         if let key = Self.lyricAttemptKey(for: track) {
             attemptedKeys.insert(key)
             let direct = await fetchDirectLyrics(for: track)
-            if !direct.isEmpty { return direct }
+            if !direct.isEmpty { return LyricFetchResult(lyrics: direct, autoOffsetMs: 0) }
         }
-        if Task.isCancelled { return ParsedLyrics() }
+        if Task.isCancelled { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
 
         // Step 2: Cross-platform resolvedTrack & track.alternates
         var crossPlatformCandidates: [Track] = []
@@ -310,11 +329,11 @@ final class MusicAggregator: Sendable {
         crossPlatformCandidates.append(contentsOf: track.alternates)
 
         for cand in crossPlatformCandidates {
-            if Task.isCancelled { return ParsedLyrics() }
+            if Task.isCancelled { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
             // Different-duration version (intro/outro edit) drifts lyrics by
-            // seconds; only accept cross-platform lyrics from a matching cut.
+            // seconds; accept up to 6s cut difference and auto-calibrate the offset.
             if track.durationMs > 0, cand.durationMs > 0,
-               abs(track.durationMs - cand.durationMs) > 3_000 {
+               abs(track.durationMs - cand.durationMs) > 6_000 {
                 continue
             }
             guard let key = Self.lyricAttemptKey(for: cand),
@@ -322,16 +341,16 @@ final class MusicAggregator: Sendable {
                 continue
             }
             let res = await fetchDirectLyrics(for: cand)
-            if !res.isEmpty { return res }
+            if !res.isEmpty { return LyricFetchResult(lyrics: res, autoOffsetMs: Self.autoLyricOffsetMs(track: track, candidate: cand)) }
         }
-        if Task.isCancelled { return ParsedLyrics() }
+        if Task.isCancelled { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
 
         // Step 3: Concurrent NetEase & QQ search fallback (bounded top 2 per platform)
         let trimmedTitle = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTitle.isEmpty else { return ParsedLyrics() }
+        guard !trimmedTitle.isEmpty else { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
         let primaryArtist = ArtistParser.extractArtists(from: track).first ?? ""
         let query = "\(track.title) \(primaryArtist)".trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return ParsedLyrics() }
+        guard !query.isEmpty else { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
 
         let (wyCandidates, txCandidates): ([Track], [Track]) = await withTaskGroup(of: (Bool, [Track]).self) { group in
             group.addTask {
@@ -349,37 +368,37 @@ final class MusicAggregator: Sendable {
             }
             return (wy, tx)
         }
-        if Task.isCancelled { return ParsedLyrics() }
+        if Task.isCancelled { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
 
         let wyMatches = wyCandidates.filter { cand in
             guard let key = Self.lyricAttemptKey(for: cand),
                   !attemptedKeys.contains(key) else { return false }
-            return Self.isTrackMatch(track, cand, maxDurationDiffMs: 3_000)
+            return Self.isTrackMatch(track, cand, maxDurationDiffMs: 6_000)
         }.prefix(2)
 
         let txMatches = txCandidates.filter { cand in
             guard let key = Self.lyricAttemptKey(for: cand),
                   !attemptedKeys.contains(key) else { return false }
-            return Self.isTrackMatch(track, cand, maxDurationDiffMs: 3_000)
+            return Self.isTrackMatch(track, cand, maxDurationDiffMs: 6_000)
         }.prefix(2)
 
         for cand in wyMatches {
-            if Task.isCancelled { return ParsedLyrics() }
+            if Task.isCancelled { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
             if let key = Self.lyricAttemptKey(for: cand) {
                 attemptedKeys.insert(key)
             }
             let res = await netEase.getLyric(songmid: cand.songmid)
-            if !res.isEmpty { return res }
+            if !res.isEmpty { return LyricFetchResult(lyrics: res, autoOffsetMs: Self.autoLyricOffsetMs(track: track, candidate: cand)) }
         }
         for cand in txMatches {
-            if Task.isCancelled { return ParsedLyrics() }
+            if Task.isCancelled { return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0) }
             if let key = Self.lyricAttemptKey(for: cand) {
                 attemptedKeys.insert(key)
             }
             let res = await qq.getLyric(songmid: cand.songmid)
-            if !res.isEmpty { return res }
+            if !res.isEmpty { return LyricFetchResult(lyrics: res, autoOffsetMs: Self.autoLyricOffsetMs(track: track, candidate: cand)) }
         }
-        return ParsedLyrics()
+        return LyricFetchResult(lyrics: ParsedLyrics(), autoOffsetMs: 0)
     }
 
     private static func lyricAttemptKey(for track: Track) -> String? {

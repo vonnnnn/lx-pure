@@ -48,6 +48,7 @@ struct FullPlayerView: View {
     let onCycleRepeat: () -> Void
     let onToggleHeartMode: () -> Void
     let onAdjustLyricOffset: (Int64) -> Void
+    let onResetLyricOffset: () -> Void
     let onToggleFavorite: (Track) -> Void
     let onAddToPlaylist: (Track) -> Void
     let onDownload: (Track) -> Void
@@ -133,6 +134,8 @@ struct FullPlayerView: View {
                                     Text(providerPillText(for: track))
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundColor(inkDim(0.92))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
                                     if !track.isLocal {
                                         Image(systemName: "chevron.down")
                                             .font(.system(size: 9, weight: .bold))
@@ -145,8 +148,9 @@ struct FullPlayerView: View {
                                 .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
+                            .layoutPriority(1)
 
-                            Spacer()
+                            Spacer(minLength: 8)
 
                             Button(action: onToggleHeartMode) {
                                 HStack(spacing: 4) {
@@ -154,6 +158,8 @@ struct FullPlayerView: View {
                                         .font(.system(size: 12, weight: .semibold))
                                     Text("心动")
                                         .font(.system(size: 12, weight: .semibold))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
                                 .foregroundColor(state.heartModeEnabled ? Color(hex: 0xFB7185) : inkDim(0.85))
                                 .padding(.horizontal, 12)
@@ -177,7 +183,7 @@ struct FullPlayerView: View {
                             .accessibilityLabel("睡眠定时")
                         }
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 24)
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 24)
@@ -204,10 +210,10 @@ struct FullPlayerView: View {
 
                     // Track info + Favorite + Download + Lyrics toggle
                     VStack(spacing: 14) {
-                        if skin == .glass {
+                        if skin == .glass && !showLyrics {
                             glassSlabHeader(track: track)
                         }
-                        if skin == .studio {
+                        if skin == .studio && !showLyrics {
                             studioModeCards(track: track)
                         }
                         HStack(alignment: .center, spacing: 12) {
@@ -220,6 +226,7 @@ struct FullPlayerView: View {
                                     .truncationMode(.tail)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 PlayerArtistAlbumRow(
+                                    isLightSkin: skin == .studio,
                                     trackTitle: track.title,
                                     rawArtist: track.artist,
                                     structuredArtists: track.artistNames,
@@ -247,19 +254,20 @@ struct FullPlayerView: View {
                             } label: {
                                 Image(systemName: isFavorite ? "heart.fill" : "heart")
                                     .font(.system(size: 21))
-                                    .foregroundColor(isFavorite ? Color(hex: 0xFB7185) : .white.opacity(0.82))
+                                    .foregroundColor(isFavorite ? Color(hex: 0xFB7185) : inkDim(0.82))
                                     .frame(width: 38, height: 38)
                             }
                             .accessibilityLabel(isFavorite ? "取消喜欢" : "添加到我喜欢的")
                         }
 
-                        if skin == .glass || skin == .studio {
+                        if (skin == .glass || skin == .studio) && !showLyrics {
                             HStack(alignment: .lastTextBaseline, spacing: 12) {
                                 Text(FormatUtils.formatTimeMs(Int64(isDraggingSlider ? dragPositionMs : Double(progress.positionMs))))
                                     .font(.system(size: skin == .glass ? 40 : 58, weight: skin == .glass ? .bold : .semibold).monospacedDigit())
                                     .tracking(skin == .studio ? -2.61 : 0)
                                     .foregroundColor(skin == .glass ? skinRed : ink)
                                     .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                 Spacer(minLength: 12)
                                 if skin == .studio {
                                     Text(studioStatusText(track: track))
@@ -267,6 +275,7 @@ struct FullPlayerView: View {
                                         .foregroundColor(Color(white: 0.55))
                                         .multilineTextAlignment(.trailing)
                                         .lineLimit(2)
+                                        .frame(maxWidth: 150, alignment: .trailing)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -334,7 +343,7 @@ struct FullPlayerView: View {
                                 )
                                 .id(track.id)
                             } else if skin == .studio {
-                            studioWaveformCard(track: track, fraction: maxDuration > 0 ? min(max(displayedPos / maxDuration, 0), 1) : 0)
+                            studioWaveformCard(track: track, fraction: maxDuration > 0 ? min(max(displayedPos / maxDuration, 0), 1) : 0, showLyricLines: !showLyrics)
                             } else {
                             Slider(
                                 value: Binding(
@@ -376,16 +385,22 @@ struct FullPlayerView: View {
                                 Text(FormatUtils.formatTimeMs(Int64(displayedPos)))
                                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                                     .foregroundColor(skin == .glass ? skinRed : inkDim(0.72))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                 Spacer()
                                 if let remaining = progress.sleepTimerRemainingMs {
                                     Text("定时 \(FormatUtils.formatTimeMs(remaining))")
                                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                         .foregroundColor(Color(hex: 0x38BDF8))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                     Spacer()
                                 }
                                 Text(FormatUtils.formatTimeMs(Int64(maxDuration)))
                                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                                     .foregroundColor(skin == .glass ? skinRed : inkDim(0.72))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                         }
 
@@ -452,120 +467,19 @@ struct FullPlayerView: View {
                         }
                         .padding(.vertical, 4)
 
-                        // Bottom Utility Bar (Lyrics / Translation / Playlist / Download)
-                        HStack(spacing: 12) {
-                            Menu {
-                                ForEach(PlayerSkinStyle.allCases, id: \.self) { style in
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.3)) { skinRaw = style.rawValue }
-                                    } label: {
-                                        Label(style.label, systemImage: skin == style ? "checkmark" : style.symbol)
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: skin.symbol)
-                                    Text(skin.label)
-                                }
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(inkDim(0.82))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(inkDim(0.08))
-                                .clipShape(Capsule())
-                            }
-                            .accessibilityLabel("播放器样式，当前\(skin.label)")
-                            Button {
-                                showLyrics.toggle()
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "quote.bubble")
-                                    Text(showLyrics ? "封面" : "歌词")
-                                }
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(showLyrics ? Color(hex: 0x38BDF8) : inkDim(0.75))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(inkDim(showLyrics ? 0.16 : 0.08))
-                                .clipShape(Capsule())
-                            }
+                        // Lyric calibration gets its own full-width row so it
+                        // never squeezes the utility buttons into a ball.
+                        if showLyrics {
+                            lyricOffsetRow
+                        }
 
-                            if showLyrics {
-                                HStack(spacing: 2) {
-                                    Button { onAdjustLyricOffset(-500) } label: {
-                                        Text("歌词-0.5s").font(.system(size: 11, weight: .semibold))
-                                    }
-                                    Text(String(format: "%+.1fs", Double(state.lyricOffsetMs) / 1000.0))
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundColor(state.lyricOffsetMs == 0 ? inkDim(0.55) : Color(hex: 0x38BDF8))
-                                    Button { onAdjustLyricOffset(500) } label: {
-                                        Text("+0.5s").font(.system(size: 11, weight: .semibold))
-                                    }
-                                    if state.lyricOffsetMs != 0 {
-                                        Button { onAdjustLyricOffset(-state.lyricOffsetMs) } label: {
-                                            Text("重置").font(.system(size: 11, weight: .semibold))
-                                        }
-                                    }
-                                }
-                                .foregroundColor(inkDim(0.82))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(inkDim(0.08))
-                                .clipShape(Capsule())
-                            }
-
-                            if showLyrics && state.lyrics.hasTranslation {
-                                Button {
-                                    showTranslation.toggle()
-                                } label: {
-                                    Text("译")
-                                        .font(.system(size: 12, weight: .bold))
-                                        .foregroundColor(showTranslation ? Color(hex: 0x38BDF8) : inkDim(0.65))
-                                        .frame(width: 30, height: 30)
-                                        .background(inkDim(showTranslation ? 0.16 : 0.08))
-                                        .clipShape(Circle())
-                                }
-                            }
-
-                            Button {
-                                onAddToPlaylist(track)
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "text.badge.plus")
-                                    Text("歌单")
-                                }
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(inkDim(0.82))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(inkDim(0.08))
-                                .clipShape(Capsule())
-                            }
-
-                            if !track.isLocal {
-                                Button {
-                                    onDownload(track)
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        if downloadRecord?.status == .downloading || downloadRecord?.status == .queued {
-                                            ProgressView().tint(skin == .studio ? skinRed : .white).scaleEffect(0.7)
-                                            Text("\(Int((downloadRecord?.progress ?? 0) * 100))%")
-                                        } else if downloadRecord?.status == .completed {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .foregroundColor(Color(hex: 0x34D399))
-                                            Text("已离线")
-                                        } else {
-                                            Image(systemName: "arrow.down.circle")
-                                            Text("离线")
-                                        }
-                                    }
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(inkDim(0.80))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(inkDim(0.08))
-                                    .clipShape(Capsule())
-                                }
+                        // Bottom Utility Bar (Lyrics / Translation / Playlist / Download).
+                        // ViewThatFits falls back to horizontal scrolling instead
+                        // of truncating button labels on narrow widths.
+                        ViewThatFits(in: .horizontal) {
+                            bottomUtilityBar(track: track)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                bottomUtilityBar(track: track)
                             }
                         }
                         .padding(.bottom, 16)
@@ -574,7 +488,7 @@ struct FullPlayerView: View {
                                 .padding(.bottom, 12)
                         }
                     }
-                    .padding(.horizontal, skin == .standard ? 24 : 24)
+                    .padding(.horizontal, skin == .standard ? 24 : 20)
                     .padding(.top, skin == .standard ? 0 : 18)
                     .background { skinPanelBackground }
                     .padding(.horizontal, skin == .standard ? 0 : 12)
@@ -670,6 +584,162 @@ struct FullPlayerView: View {
         }
     }
 
+
+    /// "自动·提前2.0s" / "手动·延后3.0s" / "自动·同步".
+    /// Positive offset = lyrics appear earlier （提前）; negative = later （延后）.
+    private var lyricOffsetStatusText: String {
+        let mode = state.lyricOffsetIsManual ? "手动" : "自动"
+        if state.lyricOffsetMs == 0 { return "\(mode)·同步" }
+        let seconds = String(format: "%.1f", Double(abs(state.lyricOffsetMs)) / 1000.0)
+        return state.lyricOffsetMs > 0 ? "\(mode)·提前\(seconds)s" : "\(mode)·延后\(seconds)s"
+    }
+
+    private var lyricOffsetRow: some View {
+        HStack(spacing: 8) {
+            Text("歌词校准")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(inkDim(0.65))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 4)
+            Button { onAdjustLyricOffset(500) } label: {
+                Text("提前0.5s")
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(.plain)
+            Text(lyricOffsetStatusText)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(state.lyricOffsetMs == 0 && !state.lyricOffsetIsManual
+                                 ? inkDim(0.55) : Color(hex: 0x38BDF8))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Button { onAdjustLyricOffset(-500) } label: {
+                Text("延后0.5s")
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(.plain)
+            if state.lyricOffsetIsManual {
+                Button { onResetLyricOffset() } label: {
+                    Text("恢复自动")
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .foregroundColor(inkDim(0.85))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity)
+        .background(inkDim(0.08))
+        .clipShape(Capsule())
+    }
+
+    private func bottomUtilityBar(track: Track) -> some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(PlayerSkinStyle.allCases, id: \.self) { style in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.3)) { skinRaw = style.rawValue }
+                    } label: {
+                        Label(style.label, systemImage: skin == style ? "checkmark" : style.symbol)
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: skin.symbol)
+                    Text(skin.label).lineLimit(1)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(inkDim(0.82))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(inkDim(0.08))
+                .clipShape(Capsule())
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("播放器样式，当前\(skin.label)")
+
+            Button {
+                showLyrics.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "quote.bubble")
+                    Text(showLyrics ? "封面" : "歌词").lineLimit(1)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(showLyrics ? Color(hex: 0x38BDF8) : inkDim(0.75))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(inkDim(showLyrics ? 0.16 : 0.08))
+                .clipShape(Capsule())
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            if showLyrics && state.lyrics.hasTranslation {
+                Button {
+                    showTranslation.toggle()
+                } label: {
+                    Text("译")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(showTranslation ? Color(hex: 0x38BDF8) : inkDim(0.65))
+                        .frame(width: 30, height: 30)
+                        .background(inkDim(showTranslation ? 0.16 : 0.08))
+                        .clipShape(Circle())
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            Button {
+                onAddToPlaylist(track)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "text.badge.plus")
+                    Text("歌单").lineLimit(1)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(inkDim(0.82))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(inkDim(0.08))
+                .clipShape(Capsule())
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            if !track.isLocal {
+                Button {
+                    onDownload(track)
+                } label: {
+                    HStack(spacing: 5) {
+                        if downloadRecord?.status == .downloading || downloadRecord?.status == .queued {
+                            ProgressView().tint(skin == .studio ? skinRed : .white).scaleEffect(0.7)
+                            Text("\(Int((downloadRecord?.progress ?? 0) * 100))%").lineLimit(1)
+                        } else if downloadRecord?.status == .completed {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(Color(hex: 0x34D399))
+                            Text("已离线").lineLimit(1)
+                        } else {
+                            Image(systemName: "arrow.down.circle")
+                            Text("离线").lineLimit(1)
+                        }
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(inkDim(0.80))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(inkDim(0.08))
+                    .clipShape(Capsule())
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+    }
+
     private func artworkStageView(track: Track) -> some View {
         VStack(spacing: 18) {
             Spacer(minLength: 10)
@@ -697,13 +767,17 @@ struct FullPlayerView: View {
                     }
             )
 
-            // Preview active lyric line beneath cover
+            // Preview active lyric line beneath cover (standard skin only;
+            // glass/studio show lyrics inside their panels, never both).
             let idx = activeLyricIndex
-            if idx >= 0 && idx < state.lyrics.lines.count {
+            if skin == .standard && idx >= 0 && idx < state.lyrics.lines.count {
                 Text(state.lyrics.lines[idx].text)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundColor(inkDim(0.84))
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, 28)
                     .onTapGesture { showLyrics = true }
             }
@@ -743,6 +817,7 @@ struct FullPlayerView: View {
                                     Text(line.text)
                                         .font(.system(size: isActive ? 22 : 17, weight: isActive ? .bold : .medium))
                                         .foregroundColor(isActive ? ink : inkDim(0.58))
+                                        .fixedSize(horizontal: false, vertical: true)
                                     if showTranslation, let trans = line.translation, !trans.isEmpty {
                                         Text(trans)
                                             .font(.system(size: isActive ? 14 : 13))
@@ -913,22 +988,23 @@ struct FullPlayerView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "opticaldisc").font(.system(size: 13, weight: .medium)).frame(width: 18)
                         .foregroundColor(.white.opacity(0.62))
-                    Text(track.album).font(.system(size: 14)).lineLimit(1).foregroundColor(.white)
+                    Text(track.album).font(.system(size: 14)).lineLimit(1).truncationMode(.tail).foregroundColor(.white)
                 }
             }
             if let badge = state.activeQualityBadge {
                 HStack(spacing: 10) {
                     Image(systemName: "waveform").font(.system(size: 13, weight: .medium)).frame(width: 18)
                         .foregroundColor(.white.opacity(0.62))
-                    Text(badge).font(.system(size: 14)).lineLimit(1).foregroundColor(.white)
+                    Text(badge).font(.system(size: 14)).lineLimit(1).truncationMode(.tail).foregroundColor(.white)
                 }
             }
             Button(action: onOpenQueue) {
                 HStack(spacing: 10) {
                     Image(systemName: "list.bullet").font(.system(size: 13, weight: .semibold)).frame(width: 18)
                         .foregroundColor(.white.opacity(0.62))
-                    Text("接下来").font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+                    Text("接下来").font(.system(size: 14, weight: .semibold)).foregroundColor(.white).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                     Text(next?.title ?? "没有下一首").font(.system(size: 14)).lineLimit(1)
+                        .truncationMode(.tail)
                         .foregroundColor(.white.opacity(0.62))
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
@@ -980,7 +1056,8 @@ struct FullPlayerView: View {
                     Text(line.text.isEmpty ? "♪" : line.text)
                         .font(.system(size: isActive ? 18 : 15, weight: isActive ? .semibold : .regular))
                         .foregroundColor(isActive ? .white : .white.opacity(0.68))
-                        .lineLimit(2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                         .onTapGesture { onSeek(line.timeMs) }
@@ -1005,11 +1082,12 @@ struct FullPlayerView: View {
     }
 
     /// Studio waveform card: 178 high, radius 26, padding 14, 2 lyric lines over dot wave.
-    private func studioWaveformCard(track: Track, fraction: Double) -> some View {
+    private func studioWaveformCard(track: Track, fraction: Double, showLyricLines: Bool = true) -> some View {
         let idx = activeLyricIndex
         let start = max(0, idx - 1)
         let lines = Array(state.lyrics.lines.dropFirst(start).prefix(2))
         return VStack(alignment: .leading, spacing: 2) {
+            if showLyricLines {
             VStack(alignment: .leading, spacing: 8) {
                 if lines.isEmpty {
                     Text(track.album.isEmpty ? "No Lyrics" : track.album)
@@ -1020,7 +1098,8 @@ struct FullPlayerView: View {
                         Text(line.text.isEmpty ? "♪" : line.text)
                             .font(.system(size: isActive ? 16 : 13, weight: isActive ? .semibold : .regular))
                             .foregroundColor(isActive ? ink : Color(white: 0.55))
-                            .lineLimit(isActive ? 2 : 1)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                             .onTapGesture { onSeek(line.timeMs) }
@@ -1029,6 +1108,7 @@ struct FullPlayerView: View {
             }
             .frame(height: 70, alignment: .top)
             .clipped()
+            }
             GeometryReader { geo in
                 StudioDotWave(progress: fraction, isPlaying: state.isPlaying)
                     .frame(width: geo.size.width, height: geo.size.height)
@@ -1042,7 +1122,7 @@ struct FullPlayerView: View {
             .frame(minHeight: 40, maxHeight: .infinity)
         }
         .padding(14)
-        .frame(height: 178)
+        .frame(height: showLyricLines ? 178 : 92)
         .frame(maxWidth: .infinity)
         .background {
             RoundedRectangle(cornerRadius: 26, style: .continuous)
@@ -1093,7 +1173,7 @@ struct FullPlayerView: View {
                 .accessibilityLabel(title)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
-            Text(detail).font(.system(size: 15, weight: .semibold)).lineLimit(1).foregroundColor(ink)
+            Text(detail).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.tail).foregroundColor(ink)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1134,6 +1214,7 @@ struct FullPlayerView: View {
 }
 
 private struct PlayerArtistAlbumRow: View, Equatable {
+    var isLightSkin: Bool = false
     let trackTitle: String
     let rawArtist: String
     let structuredArtists: [String]
@@ -1144,8 +1225,15 @@ private struct PlayerArtistAlbumRow: View, Equatable {
     @Environment(\.legibilityWeight) private var legibilityWeight
     @State private var availableWidth: CGFloat = 0
 
+    private func inkDim(_ opacity: Double) -> Color {
+        isLightSkin
+            ? Color(red: 0.07, green: 0.07, blue: 0.07).opacity(opacity)
+            : inkDim(opacity)
+    }
+
     static func == (lhs: PlayerArtistAlbumRow, rhs: PlayerArtistAlbumRow) -> Bool {
-        lhs.trackTitle == rhs.trackTitle &&
+        lhs.isLightSkin == rhs.isLightSkin &&
+            lhs.trackTitle == rhs.trackTitle &&
             lhs.rawArtist == rhs.rawArtist &&
             lhs.structuredArtists == rhs.structuredArtists &&
             lhs.album == rhs.album
@@ -1175,7 +1263,7 @@ private struct PlayerArtistAlbumRow: View, Equatable {
                 let displayArtist = ArtistParser.fallbackDisplayName(rawArtist)
                 Text(trimmedAlbum.isEmpty ? displayArtist : "\(displayArtist) · \(trimmedAlbum)")
                     .font(.system(size: 14))
-                    .foregroundColor(.white.opacity(0.62))
+                    .foregroundColor(inkDim(0.62))
                     .lineLimit(1)
             } else if availableWidth <= 1 {
                 Color.clear.frame(height: 28)
@@ -1254,12 +1342,12 @@ private struct PlayerArtistAlbumRow: View, Equatable {
                     HStack(spacing: 2) {
                         Text(singleArtist)
                             .font(.system(size: 14.5, weight: .medium))
-                            .foregroundColor(.white.opacity(0.88))
+                            .foregroundColor(inkDim(0.88))
                             .lineLimit(1)
                             .truncationMode(.tail)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.58))
+                            .foregroundColor(inkDim(0.58))
                             .fixedSize()
                     }
                     .padding(.vertical, 5)
@@ -1274,7 +1362,7 @@ private struct PlayerArtistAlbumRow: View, Equatable {
                 if plan.showAlbum && !trimmedAlbum.isEmpty {
                     Text(" · \(trimmedAlbum)")
                         .font(.system(size: 14))
-                        .foregroundColor(.white.opacity(0.52))
+                        .foregroundColor(inkDim(0.52))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -1286,18 +1374,18 @@ private struct PlayerArtistAlbumRow: View, Equatable {
                 HStack(spacing: 3) {
                     Text("共 \(artists.count) 位歌手")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.92))
+                        .foregroundColor(inkDim(0.92))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9.5, weight: .bold))
-                        .foregroundColor(.white.opacity(0.72))
+                        .foregroundColor(inkDim(0.72))
                         .fixedSize()
                 }
                 .padding(.leading, 10)
                 .padding(.trailing, 7)
                 .padding(.vertical, 4)
-                .background(Color.white.opacity(0.16))
+                .background(ColorinkDim(0.16))
                 .clipShape(Capsule())
                 .padding(.vertical, 3)
                 .contentShape(Rectangle())
@@ -1314,13 +1402,13 @@ private struct PlayerArtistAlbumRow: View, Equatable {
                     } label: {
                         Text(artistName)
                             .font(.system(size: 13.5, weight: .medium))
-                            .foregroundColor(.white.opacity(0.90))
+                            .foregroundColor(inkDim(0.90))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
                             .frame(minWidth: 34)
-                            .background(Color.white.opacity(0.10))
+                            .background(ColorinkDim(0.10))
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .padding(.vertical, 3)
                             .contentShape(Rectangle())
@@ -1337,18 +1425,18 @@ private struct PlayerArtistAlbumRow: View, Equatable {
                         HStack(spacing: 2) {
                             Text("+\(plan.hiddenCount)")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.92))
+                                .foregroundColor(inkDim(0.92))
                                 .lineLimit(1)
                                 .fixedSize()
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 9.5, weight: .bold))
-                                .foregroundColor(.white.opacity(0.72))
+                                .foregroundColor(inkDim(0.72))
                                 .fixedSize()
                         }
                         .padding(.leading, 10)
                         .padding(.trailing, 6)
                         .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.17))
+                        .background(ColorinkDim(0.17))
                         .clipShape(Capsule())
                         .padding(.vertical, 3)
                         .contentShape(Rectangle())
@@ -1359,7 +1447,7 @@ private struct PlayerArtistAlbumRow: View, Equatable {
                 } else if plan.showAlbum && !trimmedAlbum.isEmpty {
                     Text("· \(trimmedAlbum)")
                         .font(.system(size: 14))
-                        .foregroundColor(.white.opacity(0.52))
+                        .foregroundColor(inkDim(0.52))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
