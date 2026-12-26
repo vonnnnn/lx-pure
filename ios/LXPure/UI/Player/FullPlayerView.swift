@@ -75,6 +75,9 @@ struct FullPlayerView: View {
     @State private var isUserScrollingLyrics = false
     @State private var lyricScrollCooldownTask: Task<Void, Never>?
     @GestureState private var isDraggingLyrics = false
+    /// Glass tap ripples: capped at 3, each auto-removed after 1.3s so the
+    /// TimelineView driving them only exists while a ripple is alive.
+    @State private var glassRipples: [GlassRipple] = []
 
     private var activeLyricIndex: Int {
         state.lyrics.activeIndex(at: progress.positionMs + state.lyricOffsetMs)
@@ -496,6 +499,21 @@ struct FullPlayerView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .overlay {
+                if skin == .glass && !glassRipples.isEmpty {
+                    GlassRippleLayer(ripples: glassRipples)
+                        .allowsHitTesting(false)
+                }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onEnded { value in
+                        guard skin == .glass,
+                              abs(value.translation.width) < 12,
+                              abs(value.translation.height) < 12 else { return }
+                        addGlassRipple(at: value.startLocation)
+                    }
+            )
             .preferredColorScheme(skin == .studio ? .light : .dark)
             .onAppear {
                 showTranslation = showTranslationDefault
@@ -884,6 +902,17 @@ struct FullPlayerView: View {
     }
 
 
+    /// Add a glass tap ripple: keep at most 3, each removes itself after
+    /// 1.3s, so no Timeline/Canvas survives once the ripples are gone.
+    private func addGlassRipple(at point: CGPoint) {
+        let ripple = GlassRipple(point: point, start: Date())
+        glassRipples = Array((glassRipples + [ripple]).suffix(3))
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_300_000_000)
+            glassRipples.removeAll { $0.id == ripple.id }
+        }
+    }
+
     // MARK: - Yingxia skins （玻璃 / 录音室）, layout and colours copied from Yingxia's phone skins
 
     @ViewBuilder
@@ -903,23 +932,16 @@ struct FullPlayerView: View {
             }
             .ignoresSafeArea()
         case .glass:
-            // Static glass backdrop: cover image under a dark gradient.
-            // No blur / Timeline / Canvas — those froze the player on device.
+            // Blurred-cover backdrop, rasterized once: thumbnail (200px) +
+            // blur + drawingGroup inside an Equatable view, so the 0.4s
+            // progress tick never re-renders or re-blurs it. (The old freeze
+            // was an infinite recursion in the artist row, fixed in 1.1.41 —
+            // not this blur.)
             GeometryReader { geo in
-                ZStack(alignment: .top) {
-                    Color.black
-                    AlbumArtworkView(url: track.coverUrl, size: geo.size.width, cornerRadius: 0, isThumbnail: false)
-                        .frame(width: geo.size.width, height: geo.size.width)
-                        .clipped()
-                    LinearGradient(
-                        stops: [.init(color: .black.opacity(0.08), location: 0),
-                                .init(color: .black.opacity(0.45), location: 0.45),
-                                .init(color: .black.opacity(0.96), location: 0.78),
-                                .init(color: .black, location: 1.0)],
-                        startPoint: .top, endPoint: .bottom)
-                }
-                .frame(width: geo.size.width, height: geo.size.height)
-                .clipped()
+                GlassBackdropView(coverUrl: track.coverUrl,
+                                  width: geo.size.width,
+                                  height: geo.size.height)
+                    .equatable()
             }
             .ignoresSafeArea()
         case .studio:
@@ -944,8 +966,17 @@ struct FullPlayerView: View {
             Color.clear
         case .glass:
             ZStack {
+                // Real glass material on the clear pane (top), fading out
+                // where the near-black panel takes over below — material
+                // only composites over the already-rasterized backdrop.
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
-                    .fill(Color.white.opacity(0.10))
+                    .fill(.ultraThinMaterial)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                                  .init(color: .black.opacity(0.55), location: 0.18),
+                                                  .init(color: .clear, location: 0.38)],
+                                         startPoint: .top, endPoint: .bottom))
+                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
                     .fill(Color.black.opacity(0.93))
                     .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
@@ -953,7 +984,9 @@ struct FullPlayerView: View {
                                                   .init(color: .black, location: 0.32)],
                                          startPoint: .top, endPoint: .bottom))
                 RoundedRectangle(cornerRadius: 34, style: .continuous)
-                    .strokeBorder(.white.opacity(0.22), lineWidth: 1)
+                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.45), .white.opacity(0.10)],
+                                                 startPoint: .top, endPoint: .bottom),
+                                  lineWidth: 1)
             }
         case .studio:
             RoundedRectangle(cornerRadius: 26, style: .continuous)
@@ -1692,6 +1725,80 @@ private struct VinylArtworkView: View {
 
 
 /// Yingxia MusicScrubber: capsule track 7pt (12 dragging), white fill, no thumb.
+/// One glass tap ripple. Bounded: max 3 alive, 1.3s lifetime, 30fps Canvas
+/// with no blur — and the layer only exists while ripples are non-empty.
+private struct GlassRipple: Identifiable {
+    let id = UUID()
+    let point: CGPoint
+    let start: Date
+}
+
+private struct GlassRippleLayer: View {
+    let ripples: [GlassRipple]
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            Canvas { context, _ in
+                for ripple in ripples {
+                    let elapsed = timeline.date.timeIntervalSince(ripple.start)
+                    guard elapsed >= 0, elapsed < 1.3 else { continue }
+                    let progress = elapsed / 1.3
+                    let eased = 1 - pow(1 - progress, 2)
+                    let radius = 18 + 150 * eased
+                    let opacity = (1 - progress) * 0.38
+                    let outer = Path(ellipseIn: CGRect(x: ripple.point.x - radius,
+                                                       y: ripple.point.y - radius,
+                                                       width: radius * 2,
+                                                       height: radius * 2))
+                    context.stroke(outer, with: .color(.white.opacity(opacity)), lineWidth: 1.5)
+                    let innerRadius = radius * 0.62
+                    let inner = Path(ellipseIn: CGRect(x: ripple.point.x - innerRadius,
+                                                       y: ripple.point.y - innerRadius,
+                                                       width: innerRadius * 2,
+                                                       height: innerRadius * 2))
+                    context.stroke(inner, with: .color(.white.opacity(opacity * 0.6)), lineWidth: 1)
+                    let glowRadius = radius * 0.35
+                    let glow = Path(ellipseIn: CGRect(x: ripple.point.x - glowRadius,
+                                                      y: ripple.point.y - glowRadius,
+                                                      width: glowRadius * 2,
+                                                      height: glowRadius * 2))
+                    context.fill(glow, with: .color(.white.opacity(opacity * 0.25)))
+                }
+            }
+        }
+    }
+}
+
+/// Glass backdrop: blurred thumbnail cover, rasterized once via drawingGroup.
+/// Equatable on (cover, size) so progress ticks never re-blur it.
+private struct GlassBackdropView: View, Equatable {
+    let coverUrl: String?
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black
+            AlbumArtworkView(url: coverUrl, size: max(width, height),
+                             cornerRadius: 0, isThumbnail: true)
+                .frame(width: width, height: height)
+                .clipped()
+                .blur(radius: 28)
+                .saturation(1.25)
+                .scaleEffect(1.25)
+            LinearGradient(
+                stops: [.init(color: .black.opacity(0.10), location: 0),
+                        .init(color: .black.opacity(0.45), location: 0.45),
+                        .init(color: .black.opacity(0.96), location: 0.78),
+                        .init(color: .black, location: 1.0)],
+                startPoint: .top, endPoint: .bottom)
+        }
+        .frame(width: width, height: height)
+        .clipped()
+        .drawingGroup(opaque: true)
+    }
+}
+
 private struct GlassScrubber: View {
     let fraction: Double
     let isDragging: Bool
