@@ -42,13 +42,13 @@ targets:
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/Frameworks"
-    postBuildScripts:
-      - name: Cherry bundle id for Release
-        basedOnDependencyAnalysis: false
-        script: |
-          if [ "$CONFIGURATION" = "Release" ]; then
-            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier app.cherry7079.plum2627" "$TARGET_BUILD_DIR/$INFOPLIST_PATH"
-          fi
+      configs:
+        # Release 直接用 cherry 包名，不要再用 postBuild 脚本改 Info.plist：
+        # AppIntents 元数据/SSU 训练按 PRODUCT_BUNDLE_IDENTIFIER 生成，
+        # 事后改 CFBundleIdentifier 会 bundle id mismatch 导致编译失败，
+        # 且快捷指令元数据与实际安装包名不一致也注册不上。
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: app.cherry7079.plum2627
     scheme:
       testTargets:
         - LXPureTests
