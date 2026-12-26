@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import MediaPlayer
 
 /// Player skins copied from Yingxia: Glass （玻璃） and Studio （录音室）, plus the standard look.
 /// Every control (lyrics, queue, quality, heart mode, favourite, download, sleep) stays in all skins.
@@ -145,6 +144,7 @@ struct FullPlayerView: View {
         if let track = state.currentTrack {
             ZStack {
                 skinBackground(track: track)
+                    .allowsHitTesting(false)
                     .id(skin)
                     .transition(.asymmetric(
                         insertion: .opacity.combined(with: .scale(scale: 1.04)),
@@ -158,13 +158,25 @@ struct FullPlayerView: View {
                             .fill(inkDim(0.28))
                             .frame(width: 38, height: 4)
                             .padding(.top, 8)
+                            .padding(.bottom, 6)
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 12)
+                                    .onEnded { value in
+                                        if value.translation.height > 40 {
+                                            onCollapse()
+                                        }
+                                    }
+                            )
 
                         HStack {
                             Button(action: onCollapse) {
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 20, weight: .semibold))
                                     .foregroundColor(inkDim(0.88))
-                                    .frame(width: 38, height: 38)
+                                    .frame(width: 48, height: 48)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(PressableButtonStyle(scale: 0.88))
                             .accessibilityLabel("收起播放器")
@@ -228,15 +240,7 @@ struct FullPlayerView: View {
                         }
                     }
                     .padding(.horizontal, 24)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 24)
-                            .onEnded { value in
-                                if value.translation.height > 75 && abs(value.translation.height) > abs(value.translation.width) {
-                                    onCollapse()
-                                }
-                            }
-                    )
+                    .zIndex(10)
 
                     // Center Stage: Cover Artwork OR Synced Lyrics
                     Group {
@@ -531,16 +535,6 @@ struct FullPlayerView: View {
                         }
                         .padding(.vertical, 4)
 
-                        // Yingxia glass volume row: speaker — system slider — speaker.
-                        if skin == .glass {
-                            HStack(spacing: 12) {
-                                Image(systemName: "speaker.fill").font(.system(size: 12)).foregroundColor(.white.opacity(0.6))
-                                SystemVolumeSlider().frame(height: 28)
-                                Image(systemName: "speaker.wave.3.fill").font(.system(size: 12)).foregroundColor(.white.opacity(0.6))
-                            }
-                            .padding(.top, 6)
-                            .transition(.opacity)
-                        }
 
                         // Lyric calibration gets its own full-width row so it
                         // never squeezes the utility buttons into a ball.
@@ -589,12 +583,10 @@ struct FullPlayerView: View {
             })
             .clipped()
             .simultaneousGesture(
-                DragGesture(minimumDistance: 0)
+                SpatialTapGesture()
                     .onEnded { value in
-                        guard skin == .glass,
-                              abs(value.translation.width) < 12,
-                              abs(value.translation.height) < 12 else { return }
-                        addGlassRipple(at: value.startLocation)
+                        guard skin == .glass else { return }
+                        addGlassRipple(at: value.location)
                     }
             )
             .overlay(alignment: .bottom) {
@@ -2013,28 +2005,23 @@ private struct GlassBackdropView: View, Equatable {
     let height: CGFloat
 
     var body: some View {
-        // Yingxia GlassPhoneScene: HD cover blurred to fill, sharp HD cover
-        // across the top fading out over its lower 45% (mask stops
-        // 0 / 0.55 / 0.78 / 1) — no dark gradient, so the slab top meets
-        // the same scene with no hard line.
-        ZStack(alignment: .top) {
+        // Full-screen cover, like the preview: the HD artwork fills the
+        // whole screen (scaled to fill, sides cropped) instead of sitting
+        // as a square across the top over a blurred copy — that square's
+        // edges were the unnatural top transition. Only a soft darkening
+        // at the very top (header legibility) and toward the bottom
+        // (panel blend) sits over it; no hard-edged layer anywhere.
+        ZStack {
             Color.black
             AlbumArtworkView(url: coverUrl, size: max(width, height),
                              cornerRadius: 0, isThumbnail: false)
                 .frame(width: width, height: height)
                 .clipped()
-                .blur(radius: 20)
-                .saturation(1.2)
-                .scaleEffect(1.25)
-            AlbumArtworkView(url: coverUrl, size: width,
-                             cornerRadius: 0, isThumbnail: false)
-                .frame(width: width, height: width)
-                .clipped()
-                .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                              .init(color: .black, location: 0.55),
-                                              .init(color: .black.opacity(0.5), location: 0.78),
-                                              .init(color: .clear, location: 1)],
-                                     startPoint: .top, endPoint: .bottom))
+            LinearGradient(stops: [.init(color: .black.opacity(0.38), location: 0),
+                                   .init(color: .clear, location: 0.18),
+                                   .init(color: .clear, location: 0.55),
+                                   .init(color: .black.opacity(0.45), location: 1)],
+                           startPoint: .top, endPoint: .bottom)
         }
         .frame(width: width, height: height)
         .clipped()
@@ -2243,16 +2230,6 @@ private struct StudioDotWave: View {
 }
 
 
-/// Yingxia system volume slider (MPVolumeView, route button hidden).
-private struct SystemVolumeSlider: UIViewRepresentable {
-    func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView(frame: .zero)
-        view.showsRouteButton = false
-        view.tintColor = .white
-        return view
-    }
-    func updateUIView(_ view: MPVolumeView, context: Context) {}
-}
 
 /// Yingxia GlassDotField: a field of dots rippling while playing,
 /// still when paused. Bounded grid, 30fps, paused timeline when idle.
