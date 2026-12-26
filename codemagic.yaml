@@ -10,6 +10,8 @@ workflows:
         script: brew install xcodegen
       - name: Generate Xcode project
         script: cd ios && xcodegen generate
+      - name: Install Metal Toolchain
+        script: xcodebuild -downloadComponent MetalToolchain
       - name: Build unsigned Release
         script: |
           cd ios
