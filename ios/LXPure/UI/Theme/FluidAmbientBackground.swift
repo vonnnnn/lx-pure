@@ -15,7 +15,7 @@ struct FluidAmbientBackground: View {
     var body: some View {
         if immersive && enabled {
             let isPaused = scenePhase != .active || reduceMotion
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: isPaused)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: isPaused)) { timeline in
                 let elapsed = timeline.date.timeIntervalSinceReferenceDate
                 let phase = isPaused ? 0.0 : (elapsed.truncatingRemainder(dividingBy: 22.0) / 22.0) * 2.0 * .pi
                 ambientCanvas(phase: phase)
@@ -150,6 +150,5 @@ struct FrostedBackdropView: View, Equatable {
             guard !Task.isCancelled else { return }
             loadedImage = img
         }
-        .animation(.easeInOut(duration: 0.6), value: coverUrl)
     }
 }

@@ -52,6 +52,7 @@ struct RootView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var activeTab: BottomTab = .library
+    @Namespace private var tabIndicatorNamespace
     @State private var visitedTabs: Set<BottomTab> = [.library]
     @State private var path: [AppRoute] = []
     @StateObject private var discoverState = DiscoverState()
@@ -169,15 +170,19 @@ struct RootView: View {
                             showQueueSheet = true
                         }
                     )
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
                 if path.isEmpty {
                     floatingTabBar
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .padding(.bottom, 8)
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .animation(.easeInOut(duration: 0.22), value: activeToast?.id)
+            .animation(.spring(response: 0.48, dampingFraction: 0.95), value: path.isEmpty)
+            .animation(.spring(response: 0.48, dampingFraction: 0.95), value: playerController.state.currentTrack?.id)
         }
         .environment(\.lxPalette, effectivePalette)
         .preferredColorScheme(settingsStore.settings.themeMode.preferredColorScheme)
@@ -493,6 +498,8 @@ struct RootView: View {
                     }
                 )
                 .opacity(activeTab == .library ? 1 : 0)
+                .offset(x: activeTab == .library ? 0 : (BottomTab.library.rawValue < activeTab.rawValue ? -26 : 26))
+                .scaleEffect(activeTab == .library ? 1 : 0.988)
                 .allowsHitTesting(activeTab == .library)
                 .accessibilityHidden(activeTab != .library)
                 .zIndex(activeTab == .library ? 1 : 0)
@@ -507,6 +514,8 @@ struct RootView: View {
                     onOpenLeaderboard: { path.append(.leaderboard($0)) }
                 )
                 .opacity(activeTab == .discover ? 1 : 0)
+                .offset(x: activeTab == .discover ? 0 : (BottomTab.discover.rawValue < activeTab.rawValue ? -26 : 26))
+                .scaleEffect(activeTab == .discover ? 1 : 0.988)
                 .allowsHitTesting(activeTab == .discover)
                 .accessibilityHidden(activeTab != .discover)
                 .zIndex(activeTab == .discover ? 1 : 0)
@@ -537,12 +546,15 @@ struct RootView: View {
                     onTrackMore: { actionSheetTrack = $0 }
                 )
                 .opacity(activeTab == .search ? 1 : 0)
+                .offset(x: activeTab == .search ? 0 : (BottomTab.search.rawValue < activeTab.rawValue ? -26 : 26))
+                .scaleEffect(activeTab == .search ? 1 : 0.988)
                 .allowsHitTesting(activeTab == .search)
                 .accessibilityHidden(activeTab != .search)
                 .zIndex(activeTab == .search ? 1 : 0)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.spring(response: 0.46, dampingFraction: 0.95), value: activeTab)
         .background {
             FluidAmbientBackground(
                 palette: playerController.state.ambientPalette,
@@ -820,20 +832,31 @@ struct RootView: View {
             ForEach(BottomTab.allCases) { tab in
                 let selected = tab == activeTab
                 Button {
+                    guard tab != activeTab else { return }
                     visitedTabs.insert(tab)
-                    activeTab = tab
+                    withAnimation(.spring(response: 0.46, dampingFraction: 0.95)) {
+                        activeTab = tab
+                    }
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: tab.icon)
                             .font(.system(size: 18, weight: selected ? .semibold : .regular))
+                            .scaleEffect(selected ? 1.12 : 1)
                         Text(tab.label)
                             .font(.system(size: 10, weight: selected ? .semibold : .medium))
                     }
                     .foregroundColor(selected ? effectivePalette.accent : effectivePalette.textTertiary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .background(selected ? effectivePalette.accentSoft : .clear)
+                    .background {
+                        if selected {
+                            Capsule()
+                                .fill(effectivePalette.accentSoft)
+                                .matchedGeometryEffect(id: "tabIndicator", in: tabIndicatorNamespace)
+                        }
+                    }
                     .clipShape(Capsule())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -922,7 +945,9 @@ struct RootView: View {
         isPlayerExpanded = false
         path.removeAll()
         visitedTabs.insert(.search)
-        activeTab = .search
+        withAnimation(.spring(response: 0.46, dampingFraction: 0.95)) {
+            activeTab = .search
+        }
         searchRequestSeq += 1
         pendingSearchRequest = PendingSearchRequest(id: searchRequestSeq, query: trimmed)
     }
