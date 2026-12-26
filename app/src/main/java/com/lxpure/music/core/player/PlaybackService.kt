@@ -9,6 +9,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.graphics.drawable.toBitmap
 import androidx.media3.common.AudioAttributes
@@ -41,8 +42,13 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.Loader
+import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.google.common.collect.ImmutableList
+import android.os.Bundle
 import coil.ImageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -71,6 +77,7 @@ internal data class TransitionProjection(
 
 class PlaybackService : MediaSessionService() {
     companion object {
+        private const val TAG = "PlaybackService"
         internal const val HINT_INTERNAL_CONTROLLER = "com.lxpure.music.INTERNAL_CONTROLLER"
         internal const val BUFFER_FOR_PLAYBACK_MS = 700
         internal const val MIN_BUFFER_MS = 30_000
@@ -208,6 +215,47 @@ class PlaybackService : MediaSessionService() {
     private var bitmapLoaderRef: CoilBitmapLoader? = null
     private var activeTransitionProjection: TransitionProjection? = null
     private var notifyAvailableCommandsChanged: (() -> Unit)? = null
+    private val foregroundRecheckRunnables: List<Runnable> =
+        PlaybackRecoveryPolicy.FOREGROUND_RECHECK_DELAYS_AFTER_PLAY_MS.map { Runnable { maybeForceForegroundAfterPlay() } }
+
+    /**
+     * Every external Play (notification, lock screen, Bluetooth, SystemUI binder) may come with a
+     * pending `startForegroundService()` that must be honored within ~10s. Media3 only refreshes
+     * the notification on state diffs, so re-check shortly after the request (after its internal
+     * notification controller has caught up) and force its own notification into foreground.
+     */
+    private fun scheduleForegroundRecheckAfterPlay() {
+        PlaybackRecoveryPolicy.FOREGROUND_RECHECK_DELAYS_AFTER_PLAY_MS.forEachIndexed { i, delayMs ->
+            val r = foregroundRecheckRunnables[i]
+            mainHandler.removeCallbacks(r)
+            mainHandler.postDelayed(r, delayMs)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun maybeForceForegroundAfterPlay() {
+        val session = mediaSession ?: return
+        val player = forwardingPlayerRef ?: return
+        if (!PlaybackRecoveryPolicy.shouldForceForegroundAfterPlayRequest(
+                isPlaybackOngoing = isPlaybackOngoing,
+                playWhenReady = player.playWhenReady,
+                playbackState = player.playbackState,
+                hasPresentableMedia = !player.currentTimeline.isEmpty
+            )
+        ) {
+            return
+        }
+        updateNotificationFromService(session, true)
+    }
+
+    private fun handleForegroundStartNotAllowed(origin: String, error: Throwable?) {
+        Log.w(TAG, "Foreground service start not allowed ($origin); notification posted without foreground", error)
+    }
+
+    private fun isForegroundStartNotAllowed(error: Throwable): Boolean =
+        generateSequence<Class<*>>(error.javaClass) { it.superclass }.any { cls ->
+            PlaybackRecoveryPolicy.isForegroundServiceStartNotAllowedClass(cls.name, android.os.Build.VERSION.SDK_INT)
+        }
 
     @OptIn(UnstableApi::class)
     private fun broadcastForwardingPlayerState(
@@ -271,7 +319,7 @@ class PlaybackService : MediaSessionService() {
                 isPlaying = false
             )
         }
-        mediaSession?.let { onUpdateNotification(it, isPlaybackOngoing) }
+        mediaSession?.let { updateNotificationFromService(it, isPlaybackOngoing) }
     }
 
     @OptIn(UnstableApi::class)
@@ -402,6 +450,7 @@ class PlaybackService : MediaSessionService() {
             onResumeOrReload = { app.container.playerController.resumeOrReloadCurrent() },
             onNext = { app.container.playerController.next() },
             onPrevious = { app.container.playerController.previous() },
+            onPlayRequested = { scheduleForegroundRecheckAfterPlay() },
             getTransitionProjection = { activeTransitionProjection },
             onClearTransitionProjection = {
                 pendingTransitionProjection = null
@@ -466,6 +515,41 @@ class PlaybackService : MediaSessionService() {
                 }
             })
             .build()
+
+        // Same notification (id 1001 / default channel) as Media3's default provider; only its
+        // async artwork callback is guarded. That callback calls startForegroundService() from a
+        // bitmap future (12-24 crash stack) and never passes through onUpdateNotification().
+        val defaultNotificationProvider = DefaultMediaNotificationProvider.Builder(applicationContext).build()
+        setMediaNotificationProvider(object : MediaNotification.Provider {
+            override fun createNotification(
+                mediaSession: MediaSession,
+                customLayout: ImmutableList<CommandButton>,
+                actionFactory: MediaNotification.ActionFactory,
+                onNotificationChangedCallback: MediaNotification.Provider.Callback
+            ): MediaNotification = defaultNotificationProvider.createNotification(
+                mediaSession,
+                customLayout,
+                actionFactory
+            ) { updated ->
+                try {
+                    onNotificationChangedCallback.onNotificationChanged(updated)
+                } catch (e: IllegalStateException) {
+                    if (!isForegroundStartNotAllowed(e)) throw e
+                    handleForegroundStartNotAllowed("artworkCallback", e)
+                }
+            }
+
+            override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean =
+                defaultNotificationProvider.handleCustomCommand(session, action, extras)
+        })
+
+        // Fires when Media3's own foreground request (e.g. its Android 12/12L play guard) is
+        // rejected; Media3 then drops that play itself. Our override never swallows those.
+        setListener(object : MediaSessionService.Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                handleForegroundStartNotAllowed("media3", null)
+            }
+        })
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -488,11 +572,37 @@ class PlaybackService : MediaSessionService() {
         val hasPresentableMedia = !player.currentTimeline.isEmpty && player.playbackState != Player.STATE_IDLE
         if (!startInForegroundRequired && keepForeground) {
             if (hasPresentableMedia) {
-                super.onUpdateNotification(session, true)
+                updateNotificationCatchingDenial(session, NotificationUpdateOrigin.SERVICE_ESCALATION)
             }
             return
         }
+        // Media3-requested foreground must propagate a denial so onUpdateNotificationInternal can
+        // report it and (on Android 12/12L) drop the play instead of playing without FGS.
         super.onUpdateNotification(session, startInForegroundRequired)
+    }
+
+    /**
+     * Foreground update started by this service (escalation or forced recheck), which bypasses
+     * Media3's internal catch: degrade to a plain notification instead of crashing.
+     */
+    @OptIn(UnstableApi::class)
+    private fun updateNotificationCatchingDenial(session: MediaSession, origin: NotificationUpdateOrigin) {
+        try {
+            super.onUpdateNotification(session, true)
+        } catch (e: IllegalStateException) {
+            if (!PlaybackRecoveryPolicy.shouldSwallowForegroundDenial(origin) || !isForegroundStartNotAllowed(e)) throw e
+            handleForegroundStartNotAllowed(origin.name, e)
+            super.onUpdateNotification(session, false)
+        }
+    }
+
+    /** Entry point for notification refreshes initiated by this service (not by Media3). */
+    private fun updateNotificationFromService(session: MediaSession, startInForeground: Boolean) {
+        if (startInForeground) {
+            updateNotificationCatchingDenial(session, NotificationUpdateOrigin.SERVICE_DIRECT)
+        } else {
+            onUpdateNotification(session, false)
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -512,6 +622,7 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    @OptIn(UnstableApi::class)
     override fun onDestroy() {
         runCatching {
             (application as? LxPureApp)?.container?.playerController?.persistSnapshotNow()
@@ -519,6 +630,8 @@ class PlaybackService : MediaSessionService() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        foregroundRecheckRunnables.forEach { mainHandler.removeCallbacks(it) }
+        clearListener()
         pendingTransitionProjection = null
         activeTransitionProjection = null
         notifyAvailableCommandsChanged = null
@@ -670,6 +783,7 @@ internal class PlaybackForwardingPlayer(
     private val onResumeOrReload: () -> Unit = {},
     private val onNext: () -> Unit,
     private val onPrevious: () -> Unit,
+    private val onPlayRequested: () -> Unit = {},
     private val getTransitionProjection: () -> TransitionProjection? = { null },
     private val onClearTransitionProjection: () -> Unit = {},
     private val onRefreshAfterProjectionCleared: () -> Unit = {}
@@ -868,6 +982,7 @@ internal class PlaybackForwardingPlayer(
             onExternalPlay()
             super.play()
         }
+        onPlayRequested()
     }
 
     override fun seekToNext() {

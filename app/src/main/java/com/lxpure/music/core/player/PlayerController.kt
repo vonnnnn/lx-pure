@@ -1079,27 +1079,43 @@ class PlayerController private constructor(
      * Called when Play is requested from lock screen / Bluetooth after playback stopped or errored.
      */
     fun resumeOrReloadCurrent() {
-        if (suppressResumptionFailureFallbackPlay) {
+        val ctrl = mediaController
+        val resolution = PlaybackRecoveryPolicy.resolveExternalPlayWhenReloadNeeded(
+            suppressResumptionFailureFallbackPlay = suppressResumptionFailureFallbackPlay,
+            isAwaitingMediaLoad = isAwaitingMediaLoad,
+            controllerAlreadyPlayingExpectedMedia = ctrl != null &&
+                ctrl.isConnected &&
+                ctrl.playWhenReady &&
+                ctrl.currentMediaItem?.mediaId == activeExpectedMediaId &&
+                !requiresFreshReloadOnPlay,
+            currentIndex = _state.value.currentIndex
+        )
+        if (resolution == ExternalPlayResolution.SUPPRESSED_AFTER_RESUMPTION_FAILURE) {
             suppressResumptionFailureFallbackPlay = false
             return
         }
         hasUserInitiatedPlayback = true
         hasHandledLaunchAutoPlay = true
         clearPendingNetworkRecovery()
-        if (isAwaitingMediaLoad) return
-        val ctrl = mediaController
-        if (ctrl != null &&
-            ctrl.isConnected &&
-            ctrl.playWhenReady &&
-            ctrl.currentMediaItem?.mediaId == activeExpectedMediaId &&
-            !requiresFreshReloadOnPlay
-        ) {
-            return
+        when (resolution) {
+            ExternalPlayResolution.REASSERT_IN_FLIGHT_LOAD -> reassertInFlightLoadProjection()
+            ExternalPlayResolution.RELOAD_CURRENT ->
+                loadAndPlayIndex(_state.value.currentIndex, resumePositionMs = pendingResumePositionMs)
+            else -> Unit
         }
-        val idx = _state.value.currentIndex
-        if (idx >= 0) {
-            loadAndPlayIndex(idx, resumePositionMs = pendingResumePositionMs)
-        }
+    }
+
+    /**
+     * Re-broadcasts the in-flight track as BUFFERING so a repeated external Play during an async
+     * load always leaves visible session state (PlaybackService then re-checks foreground).
+     */
+    private fun reassertInFlightLoadProjection() {
+        if (skipInitSideEffects) return
+        val snapshot = _state.value
+        val track = activeExpectedMediaId?.let { id -> snapshot.queue.firstOrNull { it.id == id } }
+            ?: snapshot.currentTrack
+            ?: return
+        PlaybackService.beginTransitionProjection(track, _progress.value.positionMs)
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -2017,6 +2033,7 @@ class PlayerController private constructor(
                         isAwaitingMediaLoad = false
                         isRecoveringError = false
                         _state.update { it.copy(isBuffering = false, isPlaying = false) }
+                        if (!skipInitSideEffects) PlaybackService.clearTransitionProjection(refreshSession = true)
                         clearFgsHandoffGuard(refreshNotification = true)
                     }
                     return@launch
@@ -2198,6 +2215,7 @@ class PlayerController private constructor(
                     isAwaitingMediaLoad = false
                     isRecoveringError = false
                     _state.update { it.copy(isBuffering = false, isPlaying = false) }
+                    if (!skipInitSideEffects) PlaybackService.clearTransitionProjection(refreshSession = true)
                     clearFgsHandoffGuard(refreshNotification = true)
                     return@launch
                 }
@@ -2284,6 +2302,7 @@ class PlayerController private constructor(
                     isAwaitingMediaLoad = false
                     isRecoveringError = false
                     _state.update { it.copy(isBuffering = false, isPlaying = false) }
+                    if (!skipInitSideEffects) PlaybackService.clearTransitionProjection(refreshSession = true)
                     clearFgsHandoffGuard(refreshNotification = true)
                     return@launch
                 }

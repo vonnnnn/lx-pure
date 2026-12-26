@@ -37,8 +37,8 @@ android {
         applicationId = "com.lxpure.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
-        versionName = "1.1.31"
+        versionCode = 37
+        versionName = "1.1.32"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

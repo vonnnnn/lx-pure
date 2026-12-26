@@ -41,6 +41,39 @@ data class PendingNetworkRecovery(
     val armedAtMs: Long
 )
 
+/**
+ * Outcome of an external Play request (notification / lock screen / Bluetooth / SystemUI) that
+ * arrives while the current track needs a fresh reload.
+ */
+enum class ExternalPlayResolution {
+    /** Media3's own fallback play right after a failed playback resumption; intentionally ignored. */
+    SUPPRESSED_AFTER_RESUMPTION_FAILURE,
+
+    /** A load is already in flight: re-assert its BUFFERING projection instead of silently returning. */
+    REASSERT_IN_FLIGHT_LOAD,
+
+    /** The controller already plays the expected item; nothing to do. */
+    ALREADY_PLAYING_EXPECTED,
+
+    /** Reload and play the current queue item. */
+    RELOAD_CURRENT,
+
+    /** Empty queue / no current index. */
+    NOTHING_TO_PLAY
+}
+
+/** Who initiated a foreground notification update in PlaybackService. */
+enum class NotificationUpdateOrigin {
+    /** Media3 itself asked for foreground (startInForegroundRequired = true). */
+    MEDIA3_REQUESTED_FOREGROUND,
+
+    /** Media3 asked for no foreground but the service escalates to hold FGS during a transition. */
+    SERVICE_ESCALATION,
+
+    /** The service's own forced refresh (post-Play recheck, projection start). */
+    SERVICE_DIRECT
+}
+
 enum class ProbeAudioContainer {
     FLAC,
     MP3,
@@ -269,6 +302,60 @@ object PlaybackRecoveryPolicy {
         AUDIO_DEVICE_TYPE_BLE_SPEAKER -> true
         else -> false
     }
+
+    /** Delays after an external Play request at which PlaybackService re-checks foreground state. */
+    val FOREGROUND_RECHECK_DELAYS_AFTER_PLAY_MS: List<Long> = listOf(250L, 1_500L)
+
+    private const val FGS_START_NOT_ALLOWED_CLASS = "android.app.ForegroundServiceStartNotAllowedException"
+
+    /**
+     * Same branch order as the original `resumeOrReloadCurrent`, except an in-flight load is no
+     * longer a silent no-op: an identical re-broadcast produces no Media3 state diff, so the
+     * notification is never refreshed and a pending `startForegroundService()` ends in a
+     * background ANR ("did not then call Service.startForeground()").
+     */
+    fun resolveExternalPlayWhenReloadNeeded(
+        suppressResumptionFailureFallbackPlay: Boolean,
+        isAwaitingMediaLoad: Boolean,
+        controllerAlreadyPlayingExpectedMedia: Boolean,
+        currentIndex: Int
+    ): ExternalPlayResolution = when {
+        suppressResumptionFailureFallbackPlay -> ExternalPlayResolution.SUPPRESSED_AFTER_RESUMPTION_FAILURE
+        isAwaitingMediaLoad -> ExternalPlayResolution.REASSERT_IN_FLIGHT_LOAD
+        controllerAlreadyPlayingExpectedMedia -> ExternalPlayResolution.ALREADY_PLAYING_EXPECTED
+        currentIndex >= 0 -> ExternalPlayResolution.RELOAD_CURRENT
+        else -> ExternalPlayResolution.NOTHING_TO_PLAY
+    }
+
+    /**
+     * After an external Play request, force Media3 to post its own notification in foreground
+     * only when the service is not yet foreground but the session presents media that wants to
+     * play (BUFFERING/READY). Never forces foreground for paused, idle, or ended states.
+     */
+    fun shouldForceForegroundAfterPlayRequest(
+        isPlaybackOngoing: Boolean,
+        playWhenReady: Boolean,
+        playbackState: Int,
+        hasPresentableMedia: Boolean
+    ): Boolean {
+        if (isPlaybackOngoing || !playWhenReady || !hasPresentableMedia) return false
+        return playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY
+    }
+
+    /**
+     * Matches `ForegroundServiceStartNotAllowedException` (API 31+) by class name so the check
+     * never references a class missing on older devices.
+     */
+    fun isForegroundServiceStartNotAllowedClass(className: String, sdkInt: Int): Boolean =
+        sdkInt >= 31 && className == FGS_START_NOT_ALLOWED_CLASS
+
+    /**
+     * A foreground denial may only be swallowed (degrading to a plain notification) for updates
+     * this app started itself. Media3-requested foreground must propagate so Media3 can report it
+     * and, on Android 12/12L, drop the play instead of playing in background without FGS.
+     */
+    fun shouldSwallowForegroundDenial(origin: NotificationUpdateOrigin): Boolean =
+        origin != NotificationUpdateOrigin.MEDIA3_REQUESTED_FOREGROUND
 
     /**
      * Prevents Media3 MediaSessionService from calling stopForeground() during brief async

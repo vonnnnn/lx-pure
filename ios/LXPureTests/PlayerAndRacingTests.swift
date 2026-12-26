@@ -5816,8 +5816,13 @@ final class PlayerAndRacingTests: XCTestCase {
                 (player.state.activeStreamSourceId == backupSource.id || backupAttempts.value >= 2)
         }
         XCTAssertTrue(switchedToHealthyBackup, "Startup failure on unverified probe fallback must exclude dead source and switch to backup")
+        // Real AVPlayer in simulator cannot resolve mock.unverified.test after switching to HealthyRecoverySource
+        // and may emit a subsequent transient-network toast for the verified backup stream; assert that no
+        // same-source transient-network retry occurred before switching away from the unverified fallback.
+        let switchEventIndex = events.firstIndex { $0.message == "音频流异常，正在自动切换备用音源续播…" }
+        let eventsBeforeSwitch = switchEventIndex.map { Array(events[..<$0]) } ?? events
         XCTAssertFalse(
-            events.contains { $0.message == "网络波动，正在自动恢复播放…" },
+            eventsBeforeSwitch.contains { $0.message == "网络波动，正在自动恢复播放…" },
             "Startup failure on unverified probe fallback must not use same-source transient network retry"
         )
         XCTAssertEqual(dead522Attempts.value, 1, "Unverified probe fallback source must NEVER be retried after failing at startup")
