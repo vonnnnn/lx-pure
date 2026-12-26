@@ -1190,9 +1190,12 @@ private struct PlayerArtistAlbumRow: View, Equatable {
     @State private var availableWidth: CGFloat = 0
 
     private func inkDim(_ opacity: Double) -> Color {
+        // NOTE: the dark-skin branch must be Color.white, never inkDim(opacity)
+        // (that was an unconditional self-recursion: opening the player in the
+        // standard/glass skins froze the app once the artist row measured).
         isLightSkin
             ? Color(red: 0.07, green: 0.07, blue: 0.07).opacity(opacity)
-            : inkDim(opacity)
+            : Color.white.opacity(opacity)
     }
 
     static func == (lhs: PlayerArtistAlbumRow, rhs: PlayerArtistAlbumRow) -> Bool {
