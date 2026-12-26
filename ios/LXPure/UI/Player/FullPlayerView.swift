@@ -62,7 +62,6 @@ struct FullPlayerView: View {
 
     @Environment(\.lxPalette) private var lx
     @AppStorage("lx.playerSkinStyle") private var skinRaw = PlayerSkinStyle.standard.rawValue
-    @State private var glassRipples: [(point: CGPoint, start: Date)] = []
     @State private var showLyrics = false
     @State private var showTranslation = true
     @State private var showQualitySheet = false
@@ -493,19 +492,6 @@ struct FullPlayerView: View {
                     .background { skinPanelBackground }
                     .padding(.horizontal, skin == .standard ? 0 : 12)
                     .padding(.bottom, skin == .standard ? 0 : 10)
-                    .overlay { if skin == .glass { glassRippleOverlay } }
-                    .simultaneousGesture(
-                        SpatialTapGesture().onEnded { value in
-                            guard skin == .glass else { return }
-                            let now = Date()
-                            glassRipples = Array(glassRipples.filter { now.timeIntervalSince($0.start) < 1.2 }.suffix(2))
-                                + [(point: value.location, start: now)]
-                            Task { @MainActor in
-                                try? await Task.sleep(nanoseconds: 1_300_000_000)
-                                glassRipples.removeAll { Date().timeIntervalSince($0.start) >= 1.2 }
-                            }
-                        }
-                    )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -917,23 +903,20 @@ struct FullPlayerView: View {
             }
             .ignoresSafeArea()
         case .glass:
-            // Cover fills the screen over a blurred copy of itself; black underneath.
+            // Static glass backdrop: cover image under a dark gradient.
+            // No blur / Timeline / Canvas — those froze the player on device.
             GeometryReader { geo in
                 ZStack(alignment: .top) {
                     Color.black
-                    AlbumArtworkView(url: track.coverUrl, size: 160, cornerRadius: 0, isThumbnail: true)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                        .blur(radius: 18)
-                        .saturation(1.2)
-                        .drawingGroup()
                     AlbumArtworkView(url: track.coverUrl, size: geo.size.width, cornerRadius: 0, isThumbnail: false)
                         .frame(width: geo.size.width, height: geo.size.width)
                         .clipped()
-                        .mask(LinearGradient(stops: [.init(color: .black, location: 0.55),
-                                                      .init(color: .black.opacity(0.5), location: 0.78),
-                                                      .init(color: .clear, location: 1.0)],
-                                             startPoint: .top, endPoint: .bottom))
+                    LinearGradient(
+                        stops: [.init(color: .black.opacity(0.08), location: 0),
+                                .init(color: .black.opacity(0.45), location: 0.45),
+                                .init(color: .black.opacity(0.96), location: 0.78),
+                                .init(color: .black, location: 1.0)],
+                        startPoint: .top, endPoint: .bottom)
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
                 .clipped()
@@ -1024,27 +1007,6 @@ struct FullPlayerView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// A tap on the glass slab ripples it like water (Yingxia Glass).
-    private var glassRippleOverlay: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: glassRipples.isEmpty)) { context in
-            Canvas { ctx, _ in
-                for wave in glassRipples {
-                    let age = context.date.timeIntervalSince(wave.start)
-                    guard age >= 0 && age < 1.2 else { continue }
-                    let fade = pow(1 - age / 1.2, 2)
-                    let radius = CGFloat(age) * 260
-                    let ring = Path(ellipseIn: CGRect(x: wave.point.x - radius, y: wave.point.y - radius,
-                                                      width: radius * 2, height: radius * 2))
-                    ctx.stroke(ring, with: .color(.white.opacity(0.05 * fade)), lineWidth: 18)
-                    ctx.stroke(ring, with: .color(.white.opacity(0.14 * fade)), lineWidth: 1)
-                }
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
-        .allowsHitTesting(false)
-    }
-
-
     /// Glass lyrics: 4 lines, current 18 white, others 15 white 0.68, bottom fade (Yingxia).
     private var glassLyricLines: some View {
         let idx = activeLyricIndex
@@ -1069,10 +1031,8 @@ struct FullPlayerView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shadow(color: .black.opacity(0.7), radius: 4)
         .mask(LinearGradient(stops: [.init(color: .black, location: 0.7), .init(color: .clear, location: 1)],
                              startPoint: .top, endPoint: .bottom))
-        .animation(.smooth(duration: 0.4), value: idx)
     }
 
     private func studioStatusText(track: Track) -> String {
