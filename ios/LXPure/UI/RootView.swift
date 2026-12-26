@@ -268,6 +268,9 @@ struct RootView: View {
             }
             .animation(.easeInOut(duration: 0.22), value: activeToast?.id)
             .environment(\.lxPalette, effectivePalette)
+            // Clear cover background so the interactive swipe-to-dismiss
+            // reveals the app behind the shrinking player.
+            .lxClearPresentationBackground()
             .sheet(item: $playerAddToPlaylistTrack) { track in
                 addToPlaylistSheet(for: track)
             }
@@ -348,7 +351,7 @@ struct RootView: View {
             .environment(\.lxPalette, effectivePalette)
             .preferredColorScheme(effectivePalette.isDark ? .dark : .light)
             .presentationDetents([.medium, .large])
-            .presentationBackground(.ultraThinMaterial)
+            .lxSheetBackground()
         }
         .sheet(item: $addToPlaylistTrack) { track in
             addToPlaylistSheet(for: track)
@@ -439,7 +442,7 @@ struct RootView: View {
             .preferredColorScheme(effectivePalette.isDark ? .dark : .light)
             .interactiveDismissDisabled(!canDismissUpdateSheet)
             .presentationDetents([.fraction(0.78), .large])
-            .presentationBackground(.ultraThinMaterial)
+            .lxSheetBackground()
             .presentationDragIndicator(.visible)
             .sheet(item: $shareFileItem) { item in
                 ActivityShareSheet(activityItems: [item.url])
@@ -893,7 +896,7 @@ struct RootView: View {
         .environment(\.lxPalette, effectivePalette)
         .preferredColorScheme(effectivePalette.isDark ? .dark : .light)
         .presentationDetents([.medium, .large])
-            .presentationBackground(.ultraThinMaterial)
+            .lxSheetBackground()
     }
 
     private func navigateToQueueSource(_ source: PlaybackQueueSource) {
@@ -1062,7 +1065,7 @@ struct RootView: View {
         .environment(\.lxPalette, effectivePalette)
         .preferredColorScheme(effectivePalette.isDark ? .dark : .light)
         .presentationDetents([.medium, .large])
-            .presentationBackground(.ultraThinMaterial)
+            .lxSheetBackground()
     }
 
     private func saveOnlinePlaylistToLibrary(_ detail: PlaylistDetailResult) {

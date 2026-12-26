@@ -383,7 +383,7 @@ struct SourceManagerView: View {
             }
             .preferredColorScheme(lx.isDark ? .dark : .light)
             .presentationDetents([.height(260)])
-            .presentationBackground(.ultraThinMaterial)
+            .lxSheetBackground()
         }
         .sheet(isPresented: $showPasteSheet) {
             NavigationStack {

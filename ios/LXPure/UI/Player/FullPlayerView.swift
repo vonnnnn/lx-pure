@@ -108,6 +108,21 @@ struct FullPlayerView: View {
     @State private var glassCanvasSize: CGSize = .zero
     @State private var extrasSheet: ExtrasSheet?
     @AppStorage("lx.lyrics.wordByWord") private var wordByWordLyrics = true
+    /// Interactive dismiss (swipe down / left / right to go back): the whole
+    /// player follows the finger, shrinking slightly with rounded corners;
+    /// releasing past the threshold slides it out, otherwise it springs back.
+    @State private var dismissDragOffset: CGSize = .zero
+    /// 0 undecided, 1 vertical-down, 2 horizontal, 3 rejected (slider band,
+    /// utility bar, lyrics scroll area, upward drag).
+    @State private var dismissDragAxis = 0
+    @State private var playerSize: CGSize = .zero
+
+    private var dismissProgress: CGFloat {
+        let w = max(playerSize.width, 1)
+        let h = max(playerSize.height, 1)
+        return min(1, max(abs(dismissDragOffset.width) / w,
+                          dismissDragOffset.height / h) * 1.7)
+    }
 
     enum ExtrasSheet: String, Identifiable {
         case songInfo, artistAlbum, likedArtists, equalizer, lyricsLook
@@ -120,6 +135,78 @@ struct FullPlayerView: View {
 
     private var skin: PlayerSkinStyle {
         PlayerSkinStyle(rawValue: skinRaw) ?? .standard
+    }
+
+    /// Swipe down, left or right anywhere on the player to go back, with
+    /// the page following the finger. Direction locks on first movement;
+    /// drags starting on the progress slider band or the bottom utility
+    /// bar are rejected so seeking/scrolling those still works, and in
+    /// lyrics mode vertical drags below the header scroll the lyrics
+    /// (horizontal still dismisses, header drag-down still dismisses).
+    private var dismissDragGesture: some Gesture {
+        DragGesture(minimumDistance: 16)
+            .onChanged { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if dismissDragAxis == 0 {
+                    let height = playerSize.height > 0 ? playerSize.height : 852
+                    let startY = value.startLocation.y
+                    if startY > height * 0.63 && startY < height * 0.74 {
+                        dismissDragAxis = 3 // progress slider band
+                    } else if startY > height * 0.88 {
+                        dismissDragAxis = 3 // bottom utility bar
+                    } else if abs(dx) > abs(dy) * 1.15 {
+                        dismissDragAxis = 2
+                    } else if dy > 0 {
+                        dismissDragAxis = (showLyrics && startY > height * 0.15) ? 3 : 1
+                    } else {
+                        dismissDragAxis = 3 // upward drag does nothing
+                    }
+                }
+                switch dismissDragAxis {
+                case 1:
+                    dismissDragOffset = CGSize(width: dx * 0.2, height: max(0, dy))
+                case 2:
+                    dismissDragOffset = CGSize(width: dx, height: max(0, dy) * 0.2)
+                default:
+                    break
+                }
+            }
+            .onEnded { value in
+                let axis = dismissDragAxis
+                dismissDragAxis = 0
+                guard axis == 1 || axis == 2 else { return }
+                let predicted = value.predictedEndTranslation
+                let shouldDismiss = axis == 1
+                    ? (dismissDragOffset.height > 110 || predicted.height > 270)
+                    : (abs(dismissDragOffset.width) > 90 || abs(predicted.width) > 230)
+                if shouldDismiss {
+                    // Slide the rest of the way out in the swipe direction,
+                    // then collapse without the cover's own slide animation
+                    // so the motion stays one smooth gesture.
+                    let width = playerSize.width > 0 ? playerSize.width : 393
+                    let height = playerSize.height > 0 ? playerSize.height : 852
+                    let target = axis == 1
+                        ? CGSize(width: dismissDragOffset.width, height: height)
+                        : CGSize(width: (dismissDragOffset.width >= 0 ? width : -width),
+                                 height: dismissDragOffset.height)
+                    withAnimation(.easeOut(duration: 0.26)) {
+                        dismissDragOffset = target
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                        UIView.setAnimationsEnabled(false)
+                        onCollapse()
+                        DispatchQueue.main.async {
+                            UIView.setAnimationsEnabled(true)
+                            dismissDragOffset = .zero
+                        }
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+                        dismissDragOffset = .zero
+                    }
+                }
+            }
     }
 
     /// Studio is a light skin (soft greys, one red); Glass and Standard sit on the cover, in white.
@@ -152,15 +239,6 @@ struct FullPlayerView: View {
                             .padding(.top, 8)
                             .padding(.bottom, 6)
                             .frame(maxWidth: .infinity)
-                            .contentShape(Rectangle())
-                            .gesture(
-                                DragGesture(minimumDistance: 12)
-                                    .onEnded { value in
-                                        if value.translation.height > 40 {
-                                            onCollapse()
-                                        }
-                                    }
-                            )
 
                         HStack {
                             Button(action: onCollapse) {
@@ -601,6 +679,22 @@ struct FullPlayerView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .overlay {
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { playerSize = geo.size }
+                        .onChange(of: geo.size) { playerSize = $0 }
+                }
+                .allowsHitTesting(false)
+            }
+            // Interactive dismiss transform: follow the finger, shrink a
+            // little, round the corners so the app behind shows through
+            // (the cover's presentation background is clear).
+            .clipShape(RoundedRectangle(cornerRadius: 38 * dismissProgress, style: .continuous))
+            .scaleEffect(1 - 0.07 * dismissProgress)
+            .offset(dismissDragOffset)
+            .shadow(color: .black.opacity(0.35 * Double(dismissProgress)), radius: 24, y: 10)
+            .simultaneousGesture(dismissDragGesture)
             .preferredColorScheme(skin == .studio ? .light : .dark)
             .onAppear {
                 showTranslation = showTranslationDefault
@@ -646,7 +740,7 @@ struct FullPlayerView: View {
                 .environment(\.lxPalette, lx)
                 .preferredColorScheme(lx.isDark ? .dark : .light)
                 .presentationDetents([.medium, .large])
-            .presentationBackground(.ultraThinMaterial)
+            .lxSheetBackground()
                 .presentationDragIndicator(.visible)
             }
             .sheet(item: $extrasSheet) { sheet in
@@ -704,7 +798,7 @@ struct FullPlayerView: View {
                 .environment(\.lxPalette, lx)
                 .preferredColorScheme(lx.isDark ? .dark : .light)
                 .presentationDetents([.medium, .large])
-            .presentationBackground(.ultraThinMaterial)
+            .lxSheetBackground()
                 .presentationDragIndicator(.visible)
             }
         }
@@ -906,19 +1000,9 @@ struct FullPlayerView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { LXHaptics.light(); withAnimation(LXMotion.stage) { showLyrics = true } }
-            .gesture(
-                DragGesture(minimumDistance: 36)
-                    .onEnded { value in
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        if abs(dx) > abs(dy) * 1.4 {
-                            if dx < -65 { onNext() }
-                            else if dx > 65 { onPrevious() }
-                        } else if dy > 95 {
-                            onCollapse()
-                        }
-                    }
-            )
+            // No artwork drag here: swipe down/left/right anywhere on the
+            // player is the interactive dismiss (see dismissDragGesture);
+            // track skip stays on the transport buttons.
 
             // Preview active lyric line beneath cover (standard skin only;
             // glass/studio show lyrics inside their panels, never both).

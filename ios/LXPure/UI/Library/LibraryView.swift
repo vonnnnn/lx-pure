@@ -353,7 +353,7 @@ struct LibraryView: View {
             }
             .preferredColorScheme(lx.isDark ? .dark : .light)
             .presentationDetents([.medium])
-            .presentationBackground(.ultraThinMaterial)
+            .lxSheetBackground()
         }
     }
 

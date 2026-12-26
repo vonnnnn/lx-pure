@@ -1,6 +1,27 @@
 import SwiftUI
 import UIKit
 
+extension View {
+    /// presentationBackground is iOS 16.4+; deployment target is 16.0.
+    @ViewBuilder
+    func lxSheetBackground() -> some View {
+        if #available(iOS 16.4, *) {
+            self.presentationBackground(.ultraThinMaterial)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func lxClearPresentationBackground() -> some View {
+        if #available(iOS 16.4, *) {
+            self.presentationBackground(.clear)
+        } else {
+            self
+        }
+    }
+}
+
 struct AlbumArtworkView: View {
     let url: String?
     let size: CGFloat
@@ -207,7 +228,7 @@ struct FloatingMiniPlayer: View {
     let onOpenQueue: () -> Void
 
     @Environment(\.lxPalette) private var lx
-    @GestureState private var dragOffsetX: CGFloat = 0
+    @GestureState private var dragTranslation: CGSize = .zero
 
     var body: some View {
         if let track = state.currentTrack {
@@ -221,7 +242,13 @@ struct FloatingMiniPlayer: View {
             let playButtonBorder = lx.isDark ? lx.hairline : lx.accent.opacity(0.22)
             let dividerColor = lx.isDark ? lx.hairline : lx.textPrimary.opacity(0.14)
             let nextA11yLabel = state.canSkipNext ? "下一首" : "下一首（重新播放当前曲目）"
-            let clampedDragOffset = min(max(dragOffsetX * 0.28, -48), 48)
+            let isHorizontalDrag = abs(dragTranslation.width) > abs(dragTranslation.height)
+            let clampedDragOffset = isHorizontalDrag
+                ? min(max(dragTranslation.width * 0.28, -48), 48) : 0
+            // Swipe up follows the finger (with resistance) and expands
+            // the full player on release past the threshold.
+            let clampedDragOffsetY = (!isHorizontalDrag && dragTranslation.height < 0)
+                ? max(dragTranslation.height * 0.55, -56) : 0
 
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
@@ -338,24 +365,27 @@ struct FloatingMiniPlayer: View {
             .shadow(color: Color.black.opacity(lx.isDark ? 0.35 : 0.10), radius: 12, y: 4)
             .contentShape(Rectangle())
             .simultaneousGesture(
-                DragGesture(minimumDistance: 24, coordinateSpace: CoordinateSpace.global)
-                    .updating($dragOffsetX) { value, state, _ in
-                        if abs(value.translation.width) > abs(value.translation.height) {
-                            state = value.translation.width
-                        }
+                DragGesture(minimumDistance: 16, coordinateSpace: CoordinateSpace.global)
+                    .updating($dragTranslation) { value, state, _ in
+                        state = value.translation
                     }
                     .onEnded { value in
-                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                        let threshold: CGFloat = 55
-                        if value.translation.width < -threshold {
-                            onNext()
-                        } else if value.translation.width > threshold {
-                            onPrevious()
+                        if abs(value.translation.width) > abs(value.translation.height) {
+                            let threshold: CGFloat = 55
+                            if value.translation.width < -threshold {
+                                onNext()
+                            } else if value.translation.width > threshold {
+                                onPrevious()
+                            }
+                        } else if value.translation.height < -38
+                                    || value.predictedEndTranslation.height < -130 {
+                            onTap() // swipe up expands the full player
                         }
                     }
             )
-            .offset(x: clampedDragOffset)
+            .offset(x: clampedDragOffset, y: clampedDragOffsetY)
             .animation(.spring(response: 0.3, dampingFraction: 0.78), value: clampedDragOffset)
+            .animation(.spring(response: 0.35, dampingFraction: 0.85), value: clampedDragOffsetY)
             .padding(.horizontal, 12)
         }
     }
