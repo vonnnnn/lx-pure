@@ -1,6 +1,30 @@
 import SwiftUI
 import UIKit
 
+/// Player skins copied from Yingxia: Glass （玻璃） and Studio （录音室）, plus the standard look.
+/// Every control (lyrics, queue, quality, heart mode, favourite, download, sleep) stays in all skins.
+enum PlayerSkinStyle: String, CaseIterable {
+    case standard
+    case glass
+    case studio
+
+    var label: String {
+        switch self {
+        case .standard: return "标准"
+        case .glass: return "玻璃"
+        case .studio: return "录音室"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .standard: return "music.note"
+        case .glass: return "rectangle.on.rectangle"
+        case .studio: return "dial.medium"
+        }
+    }
+}
+
 private struct ArtistPickerData: Identifiable, Equatable {
     let id = UUID()
     let trackTitle: String
@@ -35,6 +59,8 @@ struct FullPlayerView: View {
     let onArtistClick: (String) -> Void
 
     @Environment(\.lxPalette) private var lx
+    @AppStorage("lx.playerSkinStyle") private var skinRaw = PlayerSkinStyle.standard.rawValue
+    @State private var glassRipples: [(point: CGPoint, start: Date)] = []
     @State private var showLyrics = false
     @State private var showTranslation = true
     @State private var showQualitySheet = false
@@ -53,20 +79,38 @@ struct FullPlayerView: View {
         state.lyrics.activeIndex(at: progress.positionMs)
     }
 
+    private var skin: PlayerSkinStyle {
+        PlayerSkinStyle(rawValue: skinRaw) ?? .standard
+    }
+
+    /// Studio is a light skin (soft greys, one red); Glass and Standard sit on the cover, in white.
+    private var ink: Color {
+        skin == .studio ? Color(red: 0.07, green: 0.07, blue: 0.07) : .white
+    }
+
+    private func inkDim(_ opacity: Double) -> Color {
+        skin == .studio
+            ? Color(red: 0.07, green: 0.07, blue: 0.07).opacity(opacity)
+            : Color.white.opacity(opacity)
+    }
+
+    /// Yingxia Glass red (elapsed time) / Studio red (switches, accents).
+    private var skinRed: Color {
+        skin == .studio
+            ? Color(red: 0.93, green: 0.2, blue: 0.2)
+            : Color(red: 0.96, green: 0.26, blue: 0.19)
+    }
+
     var body: some View {
         if let track = state.currentTrack {
             ZStack {
-                FluidAmbientBackground(
-                    palette: state.ambientPalette,
-                    enabled: fluidAmbientEnabled,
-                    immersive: true
-                )
+                skinBackground(track: track)
 
                 VStack(spacing: 0) {
                     // Top handle & Header bar (swipe down works in BOTH cover and lyrics modes)
                     VStack(spacing: 10) {
                         Capsule()
-                            .fill(Color.white.opacity(0.28))
+                            .fill(inkDim(0.28))
                             .frame(width: 38, height: 4)
                             .padding(.top, 8)
 
@@ -74,7 +118,7 @@ struct FullPlayerView: View {
                             Button(action: onCollapse) {
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 20, weight: .semibold))
-                                    .foregroundColor(.white.opacity(0.88))
+                                    .foregroundColor(inkDim(0.88))
                                     .frame(width: 38, height: 38)
                             }
                             .accessibilityLabel("收起播放器")
@@ -87,16 +131,16 @@ struct FullPlayerView: View {
                                 HStack(spacing: 5) {
                                     Text(providerPillText(for: track))
                                         .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(.white.opacity(0.92))
+                                        .foregroundColor(inkDim(0.92))
                                     if !track.isLocal {
                                         Image(systemName: "chevron.down")
                                             .font(.system(size: 9, weight: .bold))
-                                            .foregroundColor(.white.opacity(0.65))
+                                            .foregroundColor(inkDim(0.65))
                                     }
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.14))
+                                .background(inkDim(0.14))
                                 .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
@@ -110,10 +154,10 @@ struct FullPlayerView: View {
                                     Text("心动")
                                         .font(.system(size: 12, weight: .semibold))
                                 }
-                                .foregroundColor(state.heartModeEnabled ? Color(hex: 0xFB7185) : .white.opacity(0.85))
+                                .foregroundColor(state.heartModeEnabled ? Color(hex: 0xFB7185) : inkDim(0.85))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .background(state.heartModeEnabled ? Color(hex: 0xFB7185).opacity(0.22) : Color.white.opacity(0.14))
+                                .background(state.heartModeEnabled ? Color(hex: 0xFB7185).opacity(0.22) : inkDim(0.14))
                                 .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
@@ -125,7 +169,7 @@ struct FullPlayerView: View {
                                 ZStack {
                                     Image(systemName: "moon.zzz")
                                         .font(.system(size: 18, weight: .medium))
-                                        .foregroundColor(progress.sleepTimerRemainingMs != nil ? Color(hex: 0x38BDF8) : .white.opacity(0.85))
+                                        .foregroundColor(progress.sleepTimerRemainingMs != nil ? Color(hex: 0x38BDF8) : inkDim(0.85))
                                 }
                                 .frame(width: 38, height: 38)
                             }
@@ -159,11 +203,17 @@ struct FullPlayerView: View {
 
                     // Track info + Favorite + Download + Lyrics toggle
                     VStack(spacing: 14) {
+                        if skin == .glass {
+                            glassSlabHeader(track: track)
+                        }
+                        if skin == .studio {
+                            studioModeCards(track: track)
+                        }
                         HStack(alignment: .center, spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(track.title)
                                     .font(.system(size: 21, weight: .bold))
-                                    .foregroundColor(.white)
+                                    .foregroundColor(ink)
                                     .lineLimit(1)
                                 PlayerArtistAlbumRow(
                                     trackTitle: track.title,
@@ -241,12 +291,12 @@ struct FullPlayerView: View {
                                 }
                             )
                             .id(track.id)
-                            .tint(.white)
+                            .tint(skin == .studio ? skinRed : .white)
 
                             HStack {
                                 Text(FormatUtils.formatTimeMs(Int64(displayedPos)))
                                     .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                    .foregroundColor(.white.opacity(0.72))
+                                    .foregroundColor(skin == .glass ? skinRed : inkDim(0.72))
                                 Spacer()
                                 if let remaining = progress.sleepTimerRemainingMs {
                                     Text("定时 \(FormatUtils.formatTimeMs(remaining))")
@@ -256,7 +306,7 @@ struct FullPlayerView: View {
                                 }
                                 Text(FormatUtils.formatTimeMs(Int64(maxDuration)))
                                     .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                    .foregroundColor(.white.opacity(0.72))
+                                    .foregroundColor(skin == .glass ? skinRed : inkDim(0.72))
                             }
                         }
 
@@ -265,7 +315,7 @@ struct FullPlayerView: View {
                             Button(action: onCycleRepeat) {
                                 Image(systemName: state.repeatMode.sfSymbol)
                                     .font(.system(size: 19, weight: .medium))
-                                    .foregroundColor(.white.opacity(0.82))
+                                    .foregroundColor(inkDim(0.82))
                                     .frame(width: 44, height: 44)
                             }
                             .accessibilityLabel(state.repeatMode.label)
@@ -275,7 +325,7 @@ struct FullPlayerView: View {
                             Button(action: onPrevious) {
                                 Image(systemName: "backward.fill")
                                     .font(.system(size: 26))
-                                    .foregroundColor(state.canSkipPrevious ? .white : .white.opacity(0.44))
+                                    .foregroundColor(state.canSkipPrevious ? ink : inkDim(0.44))
                                     .frame(width: 50, height: 50)
                             }
                             .accessibilityLabel(state.canSkipPrevious ? "上一首" : "上一首（重新播放当前曲目）")
@@ -285,16 +335,16 @@ struct FullPlayerView: View {
                             Button(action: onTogglePlayPause) {
                                 ZStack {
                                     Circle()
-                                        .fill(.white)
+                                        .fill(skin == .studio ? ink : .white)
                                         .frame(width: 66, height: 66)
                                         .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                                     if state.isBuffering {
                                         ProgressView()
-                                            .tint(.black)
+                                            .tint(skin == .studio ? .white : .black)
                                     } else {
                                         Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
                                             .font(.system(size: 27, weight: .bold))
-                                            .foregroundColor(Color(hex: 0x090B10))
+                                            .foregroundColor(skin == .studio ? .white : Color(hex: 0x090B10))
                                             .offset(x: state.isPlaying ? 0 : 2)
                                     }
                                 }
@@ -306,7 +356,7 @@ struct FullPlayerView: View {
                             Button(action: onNext) {
                                 Image(systemName: "forward.fill")
                                     .font(.system(size: 26))
-                                    .foregroundColor(state.canSkipNext ? .white : .white.opacity(0.44))
+                                    .foregroundColor(state.canSkipNext ? ink : inkDim(0.44))
                                     .frame(width: 50, height: 50)
                             }
                             .accessibilityLabel(state.canSkipNext ? "下一首" : "下一首（重新播放当前曲目）")
@@ -316,7 +366,7 @@ struct FullPlayerView: View {
                             Button(action: onOpenQueue) {
                                 Image(systemName: "list.bullet")
                                     .font(.system(size: 20, weight: .medium))
-                                    .foregroundColor(.white.opacity(0.82))
+                                    .foregroundColor(inkDim(0.82))
                                     .frame(width: 44, height: 44)
                             }
                             .accessibilityLabel("播放队列")
@@ -325,6 +375,27 @@ struct FullPlayerView: View {
 
                         // Bottom Utility Bar (Lyrics / Translation / Playlist / Download)
                         HStack(spacing: 12) {
+                            Menu {
+                                ForEach(PlayerSkinStyle.allCases, id: \.self) { style in
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.3)) { skinRaw = style.rawValue }
+                                    } label: {
+                                        Label(style.label, systemImage: skin == style ? "checkmark" : style.symbol)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: skin.symbol)
+                                    Text(skin.label)
+                                }
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(inkDim(0.82))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(inkDim(0.08))
+                                .clipShape(Capsule())
+                            }
+                            .accessibilityLabel("播放器样式，当前\(skin.label)")
                             Button {
                                 showLyrics.toggle()
                             } label: {
@@ -333,10 +404,10 @@ struct FullPlayerView: View {
                                     Text(showLyrics ? "封面" : "歌词")
                                 }
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(showLyrics ? Color(hex: 0x38BDF8) : .white.opacity(0.75))
+                                .foregroundColor(showLyrics ? Color(hex: 0x38BDF8) : inkDim(0.75))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .background(Color.white.opacity(showLyrics ? 0.16 : 0.08))
+                                .background(inkDim(showLyrics ? 0.16 : 0.08))
                                 .clipShape(Capsule())
                             }
 
@@ -346,9 +417,9 @@ struct FullPlayerView: View {
                                 } label: {
                                     Text("译")
                                         .font(.system(size: 12, weight: .bold))
-                                        .foregroundColor(showTranslation ? Color(hex: 0x38BDF8) : .white.opacity(0.65))
+                                        .foregroundColor(showTranslation ? Color(hex: 0x38BDF8) : inkDim(0.65))
                                         .frame(width: 30, height: 30)
-                                        .background(Color.white.opacity(showTranslation ? 0.16 : 0.08))
+                                        .background(inkDim(showTranslation ? 0.16 : 0.08))
                                         .clipShape(Circle())
                                 }
                             }
@@ -361,10 +432,10 @@ struct FullPlayerView: View {
                                     Text("歌单")
                                 }
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.82))
+                                .foregroundColor(inkDim(0.82))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.08))
+                                .background(inkDim(0.08))
                                 .clipShape(Capsule())
                             }
 
@@ -374,7 +445,7 @@ struct FullPlayerView: View {
                                 } label: {
                                     HStack(spacing: 5) {
                                         if downloadRecord?.status == .downloading || downloadRecord?.status == .queued {
-                                            ProgressView().tint(.white).scaleEffect(0.7)
+                                            ProgressView().tint(skin == .studio ? skinRed : .white).scaleEffect(0.7)
                                             Text("\(Int((downloadRecord?.progress ?? 0) * 100))%")
                                         } else if downloadRecord?.status == .completed {
                                             Image(systemName: "checkmark.circle.fill")
@@ -386,20 +457,33 @@ struct FullPlayerView: View {
                                         }
                                     }
                                     .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(.white.opacity(0.80))
+                                    .foregroundColor(inkDim(0.80))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(Color.white.opacity(0.08))
+                                    .background(inkDim(0.08))
                                     .clipShape(Capsule())
                                 }
                             }
                         }
                         .padding(.bottom, 16)
                     }
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, skin == .standard ? 24 : 20)
+                    .padding(.top, skin == .standard ? 0 : 18)
+                    .background { skinPanelBackground }
+                    .padding(.horizontal, skin == .standard ? 0 : 12)
+                    .padding(.bottom, skin == .standard ? 0 : 10)
+                    .overlay { if skin == .glass { glassRippleOverlay } }
+                    .simultaneousGesture(
+                        SpatialTapGesture().onEnded { value in
+                            guard skin == .glass else { return }
+                            let now = Date()
+                            glassRipples = Array(glassRipples.filter { now.timeIntervalSince($0.start) < 1.2 }.suffix(3))
+                                + [(point: value.location, start: now)]
+                        }
+                    )
                 }
             }
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(skin == .studio ? .light : .dark)
             .onAppear {
                 showTranslation = showTranslationDefault
             }
@@ -482,11 +566,7 @@ struct FullPlayerView: View {
             Spacer(minLength: 10)
             GeometryReader { geo in
                 let artSize = min(geo.size.width - 32, geo.size.height - 24, 330)
-                VinylArtworkView(
-                    url: track.coverUrl,
-                    size: max(artSize, 80),
-                    isPlaying: state.isPlaying
-                )
+                skinStageArtwork(track: track, size: max(artSize, 80))
                 .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                 .scaleEffect(state.isPlaying ? 1.0 : 0.90)
                 .animation(.spring(response: 0.45, dampingFraction: 0.72), value: state.isPlaying)
@@ -513,7 +593,7 @@ struct FullPlayerView: View {
             if idx >= 0 && idx < state.lyrics.lines.count {
                 Text(state.lyrics.lines[idx].text)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(.white.opacity(0.84))
+                    .foregroundColor(inkDim(0.84))
                     .lineLimit(1)
                     .padding(.horizontal, 28)
                     .onTapGesture { showLyrics = true }
@@ -526,19 +606,19 @@ struct FullPlayerView: View {
         Group {
             if state.isLoadingLyrics {
                 VStack(spacing: 10) {
-                    ProgressView().tint(.white)
+                    ProgressView().tint(ink)
                     Text("加载歌词中...")
                         .font(.system(size: 13))
-                        .foregroundColor(.white.opacity(0.72))
+                        .foregroundColor(inkDim(0.72))
                 }
             } else if state.lyrics.isEmpty {
                 VStack(spacing: 8) {
                     Text("纯音乐或暂无歌词")
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(.white.opacity(0.78))
+                        .foregroundColor(inkDim(0.78))
                     Text("轻触此处返回封面")
                         .font(.system(size: 12))
-                        .foregroundColor(.white.opacity(0.55))
+                        .foregroundColor(inkDim(0.55))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -553,11 +633,11 @@ struct FullPlayerView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(line.text)
                                         .font(.system(size: isActive ? 22 : 17, weight: isActive ? .bold : .medium))
-                                        .foregroundColor(isActive ? .white : .white.opacity(0.58))
+                                        .foregroundColor(isActive ? ink : inkDim(0.58))
                                     if showTranslation, let trans = line.translation, !trans.isEmpty {
                                         Text(trans)
                                             .font(.system(size: isActive ? 14 : 13))
-                                            .foregroundColor(isActive ? .white.opacity(0.88) : .white.opacity(0.46))
+                                            .foregroundColor(isActive ? inkDim(0.88) : inkDim(0.46))
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -627,6 +707,209 @@ struct FullPlayerView: View {
                 }
             }
         }
+    }
+
+
+    // MARK: - Yingxia skins （玻璃 / 录音室）, layout and colours copied from Yingxia's phone skins
+
+    @ViewBuilder
+    private func skinBackground(track: Track) -> some View {
+        switch skin {
+        case .standard:
+            FluidAmbientBackground(
+                palette: state.ambientPalette,
+                enabled: fluidAmbientEnabled,
+                immersive: true
+            )
+        case .glass:
+            // Cover fills the screen over a blurred copy of itself; black underneath.
+            ZStack {
+                Color.black
+                AlbumArtworkView(url: track.coverUrl, size: 900, cornerRadius: 0, isThumbnail: false)
+                    .blur(radius: 60)
+                    .opacity(0.85)
+                AlbumArtworkView(url: track.coverUrl, size: 520, cornerRadius: 0, isThumbnail: false)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.55), .init(color: .clear, location: 0.95)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .frame(maxHeight: .infinity, alignment: .top)
+            }
+            .ignoresSafeArea()
+            .clipped()
+        case .studio:
+            // Ground lit from the top left (Yingxia StudioBackdrop).
+            ZStack {
+                Color(red: 0.925, green: 0.925, blue: 0.94)
+                RadialGradient(colors: [.white.opacity(0.85), .white.opacity(0)],
+                               center: .init(x: 0.3, y: 0.15), startRadius: 0, endRadius: 900)
+                RadialGradient(colors: [Color(red: 0.86, green: 0.86, blue: 0.92).opacity(0.7), .clear],
+                               center: .init(x: 0.85, y: 0.95), startRadius: 0, endRadius: 700)
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    /// Glass: thick slab (radius 34) — clear glass above, near-black panel easing in below.
+    /// Studio: raised white card. Standard: nothing.
+    @ViewBuilder
+    private var skinPanelBackground: some View {
+        switch skin {
+        case .standard:
+            Color.clear
+        case .glass:
+            ZStack {
+                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                    .fill(Color.black.opacity(0.93))
+                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
+                                                  .init(color: .black.opacity(0.5), location: 0.16),
+                                                  .init(color: .black, location: 0.32)],
+                                         startPoint: .top, endPoint: .bottom))
+                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                    .strokeBorder(.white.opacity(0.22), lineWidth: 1)
+            }
+        case .studio:
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(LinearGradient(colors: [Color(white: 0.995), Color(white: 0.965)],
+                                     startPoint: .top, endPoint: .bottom))
+                .shadow(color: .black.opacity(0.07), radius: 16, y: 8)
+                .shadow(color: .white.opacity(0.9), radius: 4, x: -2, y: -2)
+        }
+    }
+
+    /// Glass clear-pane header: NOW PLAYING, album/format rows, Up Next (tap opens the queue).
+    private func glassSlabHeader(track: Track) -> some View {
+        let nextIndex = state.currentIndex + 1
+        let next = state.queue.indices.contains(nextIndex) ? state.queue[nextIndex] : nil
+        return VStack(alignment: .leading, spacing: 7) {
+            Text("NOW PLAYING")
+                .font(.system(size: 11, weight: .semibold)).tracking(1.6)
+                .foregroundColor(.white.opacity(0.62))
+            if !track.album.isEmpty && track.album != track.title {
+                HStack(spacing: 10) {
+                    Image(systemName: "opticaldisc").font(.system(size: 13, weight: .medium)).frame(width: 18)
+                        .foregroundColor(.white.opacity(0.62))
+                    Text(track.album).font(.system(size: 14)).lineLimit(1).foregroundColor(.white)
+                }
+            }
+            if let badge = state.activeQualityBadge {
+                HStack(spacing: 10) {
+                    Image(systemName: "waveform").font(.system(size: 13, weight: .medium)).frame(width: 18)
+                        .foregroundColor(.white.opacity(0.62))
+                    Text(badge).font(.system(size: 14)).lineLimit(1).foregroundColor(.white)
+                }
+            }
+            Button(action: onOpenQueue) {
+                HStack(spacing: 10) {
+                    Image(systemName: "list.bullet").font(.system(size: 13, weight: .semibold)).frame(width: 18)
+                        .foregroundColor(.white.opacity(0.62))
+                    Text("接下来").font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+                    Text(next?.title ?? "没有下一首").font(.system(size: 14)).lineLimit(1)
+                        .foregroundColor(.white.opacity(0.62))
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.62))
+                }
+                .frame(height: 30)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("播放队列")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// A tap on the glass slab ripples it like water (Yingxia Glass).
+    private var glassRippleOverlay: some View {
+        TimelineView(.animation(paused: glassRipples.isEmpty)) { context in
+            Canvas { ctx, _ in
+                for wave in glassRipples {
+                    let age = context.date.timeIntervalSince(wave.start)
+                    guard age >= 0 && age < 1.2 else { continue }
+                    let fade = pow(1 - age / 1.2, 2)
+                    let radius = CGFloat(age) * 260
+                    let ring = Path(ellipseIn: CGRect(x: wave.point.x - radius, y: wave.point.y - radius,
+                                                      width: radius * 2, height: radius * 2))
+                    ctx.stroke(ring, with: .color(.white.opacity(0.05 * fade)), lineWidth: 18)
+                    ctx.stroke(ring, with: .color(.white.opacity(0.14 * fade)), lineWidth: 1)
+                }
+            }
+            .blur(radius: 1.5)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+        .allowsHitTesting(false)
+    }
+
+    /// Studio mode cards: Heart Mode and Repeat, red switches on raised cards (Yingxia Studio modes).
+    private func studioModeCards(track: Track) -> some View {
+        let nextIndex = state.currentIndex + 1
+        let next = state.queue.indices.contains(nextIndex) ? state.queue[nextIndex] : nil
+        return HStack(spacing: 10) {
+            studioModeCard(symbol: "heart", title: "心动", on: state.heartModeEnabled,
+                           detail: next?.title ?? "没有下一首", action: onToggleHeartMode)
+            studioModeCard(symbol: state.repeatMode.sfSymbol, title: "循环",
+                           on: state.repeatMode != .sequential, detail: state.repeatMode.label,
+                           action: onCycleRepeat)
+        }
+    }
+
+    private func studioModeCard(symbol: String, title: String, on: Bool, detail: String,
+                                action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 4) {
+                Label(title, systemImage: symbol)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Color(white: 0.4)).lineLimit(1)
+                    .padding(.horizontal, 9).frame(height: 24)
+                    .background {
+                        Capsule().fill(Color(white: 0.95))
+                            .overlay { Capsule().strokeBorder(Color(white: 0.82), lineWidth: 0.5) }
+                    }
+                Spacer(minLength: 0)
+                Button(action: action) {
+                    Capsule()
+                        .fill(on ? skinRed : Color(white: 0.84))
+                        .frame(width: 44, height: 26)
+                        .overlay(alignment: on ? .trailing : .leading) {
+                            Circle().fill(.white).padding(3)
+                                .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+                        }
+                        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: on)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+            Text(detail).font(.system(size: 15, weight: .semibold)).lineLimit(1).foregroundColor(ink)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(LinearGradient(colors: [Color(white: 0.995), Color(white: 0.965)],
+                                     startPoint: .top, endPoint: .bottom))
+                .shadow(color: .black.opacity(0.07), radius: 16, y: 8)
+                .shadow(color: .white.opacity(0.9), radius: 4, x: -2, y: -2)
+        }
+    }
+
+    @ViewBuilder
+    private func skinStageArtwork(track: Track, size: CGFloat) -> some View {
+        switch skin {
+        case .standard:
+            VinylArtworkView(url: track.coverUrl, size: size, isPlaying: state.isPlaying)
+        case .glass:
+            // The cover itself, large, above the slab.
+            AlbumArtworkView(url: track.coverUrl, size: size, cornerRadius: 24, isThumbnail: false)
+        case .studio:
+            StudioDeckView(url: track.coverUrl, size: size, isPlaying: state.isPlaying,
+                           progress: studioProgress)
+        }
+    }
+
+    private var studioProgress: Double {
+        let total = Double(max(progress.durationMs, state.durationMs, 1))
+        return min(1, max(0, Double(progress.positionMs) / total))
     }
 
     private func providerPillText(for track: Track) -> String {
@@ -1136,5 +1419,98 @@ private struct VinylArtworkView: View {
         guard isPlaying, let start = playStartDate else { return frozenAngle }
         // One revolution every 20 seconds.
         return frozenAngle + date.timeIntervalSince(start) * 18.0
+    }
+}
+
+
+/// Yingxia Studio turntable: white square body, cover as the record with red label,
+/// tonearm turning from outer to inner groove through the song, dot-wave progress beneath.
+private struct StudioDeckView: View {
+    let url: String?
+    let size: CGFloat
+    let isPlaying: Bool
+    let progress: Double
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ZStack(alignment: .topTrailing) {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(white: 0.995), Color(white: 0.965)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .shadow(color: .black.opacity(0.07), radius: 16, y: 8)
+                    .shadow(color: .white.opacity(0.9), radius: 4, x: -2, y: -2)
+                VinylArtworkView(url: url, size: size * 0.82, isPlaying: isPlaying)
+                    .overlay {
+                        Circle()
+                            .fill(Color(red: 0.93, green: 0.2, blue: 0.2))
+                            .frame(width: size * 0.09, height: size * 0.09)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Tonearm on its base, sweeping inward with progress.
+                ZStack {
+                    Circle()
+                        .fill(LinearGradient(colors: [.white, Color(white: 0.93)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: size * 0.13, height: size * 0.13)
+                        .shadow(color: .black.opacity(0.12), radius: 6, x: 2, y: 4)
+                    Capsule()
+                        .fill(Color(white: 0.98))
+                        .frame(width: 5, height: size * 0.42)
+                        .shadow(color: .black.opacity(0.18), radius: 3, x: 2, y: 2)
+                        .offset(y: size * 0.21)
+                        .rotationEffect(.degrees(18 + progress * 22), anchor: .top)
+                }
+                .padding(size * 0.05)
+            }
+            .frame(width: size, height: size)
+            StudioDotWave(progress: progress, isPlaying: isPlaying)
+                .frame(width: size, height: 44)
+                .padding(14)
+                .background {
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(white: 0.995), Color(white: 0.965)],
+                                             startPoint: .top, endPoint: .bottom))
+                        .shadow(color: .black.opacity(0.07), radius: 16, y: 8)
+                        .shadow(color: .white.opacity(0.9), radius: 4, x: -2, y: -2)
+                }
+        }
+    }
+}
+
+/// The song as a wave of dots (Yingxia Studio): played dots in ink, the rest light grey,
+/// rippling while playing, a flat line of dots while paused.
+private struct StudioDotWave: View {
+    let progress: Double
+    let isPlaying: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { context in
+            Canvas { ctx, canvasSize in
+                let pitch: CGFloat = 7
+                let cols = max(1, Int(canvasSize.width / pitch))
+                let rows = max(1, Int(canvasSize.height / pitch))
+                let middle = Double(rows - 1) / 2
+                let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600)
+                for col in 0..<cols {
+                    let x = cols > 1 ? Double(col) / Double(cols - 1) : 0.5
+                    let taper = pow(sin(.pi * x), 0.6)
+                    let ripple = 0.5 + 0.5 * sin(x * 18 - t * 4)
+                    let loud = isPlaying ? 0.55 : 0.0
+                    let reach = max(0.5, loud * taper * (0.2 + 0.6 * 0.5 + 0.5 * ripple) * (middle + 0.5) * 1.45)
+                    for row in 0..<rows {
+                        let off = abs(Double(row) - middle)
+                        let inside = min(1, max(0, reach - off + 0.5))
+                        guard inside > 0.05 else { continue }
+                        let played = x <= progress
+                        let alpha = inside * (0.6 + 0.4 * (1 - off / max(middle, 1)))
+                        let rect = CGRect(x: CGFloat(col) * pitch + 1.5, y: CGFloat(row) * pitch + 1.5,
+                                          width: 3.2, height: 3.2)
+                        ctx.fill(Path(ellipseIn: rect),
+                                 with: .color((played ? Color(white: 0.07) : Color(white: 0.8)).opacity(alpha)))
+                    }
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
