@@ -104,6 +104,8 @@ struct FullPlayerView: View {
     /// Glass tap ripples: capped at 3, each auto-removed after 1.3s so the
     /// TimelineView driving them only exists while a ripple is alive.
     @State private var glassRipples: [GlassRipple] = []
+    @State private var glassPanelFrame: CGRect = .zero
+    @State private var glassCanvasSize: CGSize = .zero
 
     private var activeLyricIndex: Int {
         state.lyrics.activeIndex(at: progress.positionMs + state.lyricOffsetMs)
@@ -544,9 +546,17 @@ struct FullPlayerView: View {
                                 .transition(.opacity.combined(with: .offset(y: 10)))
                         }
                     }
-                    .padding(.horizontal, skin == .standard ? 24 : 20)
-                    .padding(.top, skin == .standard ? 0 : 18)
-                    .background { skinPanelBackground }
+                    .padding(.horizontal, skin == .standard ? 24 : 24)
+                    .padding(.top, skin == .standard ? 0 : 22)
+                    .padding(.bottom, skin == .glass ? 10 : 0)
+                    .modifier(GlassPanelModifier(skin: skin, track: track, panelFrame: glassPanelFrame,
+                                                 canvasSize: glassCanvasSize, ripples: glassRipples,
+                                                 fallback: { skinPanelBackground }))
+                    .background(GeometryReader { geo in
+                        Color.clear
+                            .onAppear { glassPanelFrame = geo.frame(in: .global) }
+                            .onChange(of: geo.frame(in: .global)) { glassPanelFrame = $0 }
+                    })
                     .padding(.horizontal, skin == .standard ? 0 : 12)
                     .padding(.bottom, skin == .standard ? 0 : 10)
                     .animation(LXMotion.skin, value: skin)
@@ -554,13 +564,11 @@ struct FullPlayerView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(GeometryReader { geo in
+                Color.clear.onAppear { glassCanvasSize = geo.size }
+                    .onChange(of: geo.size) { glassCanvasSize = $0 }
+            })
             .clipped()
-            .overlay {
-                if skin == .glass && !glassRipples.isEmpty {
-                    GlassRippleLayer(ripples: glassRipples)
-                        .allowsHitTesting(false)
-                }
-            }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
                     .onEnded { value in
@@ -972,13 +980,13 @@ struct FullPlayerView: View {
     }
 
 
-    /// Add a glass touch sheen: keep at most 3, each removes itself after
-    /// 0.6s, so no Timeline/Canvas survives once they are gone.
+    /// Yingxia ripple: life 1.4s (LiquidGlass.rippleLife), then removed
+    /// so no Timeline/Canvas survives once they are gone.
     private func addGlassRipple(at point: CGPoint) {
         let ripple = GlassRipple(point: point, start: Date())
-        glassRipples = Array((glassRipples + [ripple]).suffix(3))
+        glassRipples = Array(glassRipples.filter { Date().timeIntervalSince($0.start) < LiquidGlass.rippleLife }.suffix(3)) + [ripple]
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 600_000_000)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
             glassRipples.removeAll { $0.id == ripple.id }
         }
     }
@@ -1804,66 +1812,91 @@ private struct GlassRipple: Identifiable {
     let start: Date
 }
 
+/// Yingxia MusicGlassPhone rings, parameters copied verbatim:
+/// fade = (1 - age/1.4)^2, radius = age * 420, strokes white 0.05*fade
+/// lineWidth 18 + white 0.14*fade lineWidth 1, blur 1.5. The refraction
+/// itself is LiquidGlass.metal, ported from Yingxia.
 private struct GlassRippleLayer: View {
     let ripples: [GlassRipple]
+    let origin: CGPoint
 
-    // Natural glass touch: a brief, localised sheen where the finger
-    // lands — soft radial glow, a faint refractive rim and a small
-    // offset highlight, gone in ~0.55s. No expanding rings.
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
             Canvas { context, _ in
                 for ripple in ripples {
-                    let elapsed = timeline.date.timeIntervalSince(ripple.start)
-                    guard elapsed >= 0, elapsed < 0.55 else { continue }
-                    let progress = elapsed / 0.55
-                    // Quick bloom, gentle settle: ease-out cubic.
-                    let eased = 1 - pow(1 - progress, 3)
-                    // Fade in fast, out slowly.
-                    let fade = progress < 0.18
-                        ? progress / 0.18
-                        : pow(1 - (progress - 0.18) / 0.82, 1.6)
-                    let center = ripple.point
-                    let radius = 14 + 34 * eased   // max ~48pt, fingertip scale
-
-                    // Soft sheen: bright core dissolving into the glass.
-                    let glowRect = CGRect(x: center.x - radius, y: center.y - radius,
-                                          width: radius * 2, height: radius * 2)
-                    context.fill(
-                        Path(ellipseIn: glowRect),
-                        with: .radialGradient(
-                            Gradient(stops: [
-                                .init(color: .white.opacity(0.20 * fade), location: 0),
-                                .init(color: .white.opacity(0.10 * fade), location: 0.45),
-                                .init(color: .white.opacity(0.03 * fade), location: 0.75),
-                                .init(color: .clear, location: 1),
-                            ]),
-                            center: center, startRadius: 0, endRadius: radius))
-
-                    // Refractive rim: hairline edge where light bends,
-                    // brightest early, never a hard circle.
-                    let rimRadius = radius * 0.82
-                    let rimRect = CGRect(x: center.x - rimRadius, y: center.y - rimRadius,
-                                         width: rimRadius * 2, height: rimRadius * 2)
-                    context.stroke(
-                        Path(ellipseIn: rimRect),
-                        with: .color(.white.opacity(0.16 * fade * (1 - progress * 0.6))),
-                        lineWidth: 0.8)
-
-                    // Offset specular highlight, upper-left like real glass.
-                    let hlCenter = CGPoint(x: center.x - radius * 0.28,
-                                           y: center.y - radius * 0.32)
-                    let hlRadius = radius * 0.42
-                    let hlRect = CGRect(x: hlCenter.x - hlRadius, y: hlCenter.y - hlRadius,
-                                        width: hlRadius * 2, height: hlRadius * 2)
-                    context.fill(
-                        Path(ellipseIn: hlRect),
-                        with: .radialGradient(
-                            Gradient(colors: [.white.opacity(0.14 * fade), .clear]),
-                            center: hlCenter, startRadius: 0, endRadius: hlRadius))
+                    let age = timeline.date.timeIntervalSince(ripple.start)
+                    guard age >= 0, age < LiquidGlass.rippleLife else { continue }
+                    let fade = pow(1 - age / LiquidGlass.rippleLife, 2)
+                    let radius = CGFloat(age) * LiquidGlass.rippleSpeed
+                    let point = CGPoint(x: ripple.point.x - origin.x, y: ripple.point.y - origin.y)
+                    let ring = Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
+                                                      width: radius * 2, height: radius * 2))
+                    context.stroke(ring, with: .color(.white.opacity(0.05 * fade)), lineWidth: 18)
+                    context.stroke(ring, with: .color(.white.opacity(0.14 * fade)), lineWidth: 1)
                 }
             }
+            .blur(radius: 1.5)
         }
+    }
+}
+
+/// Glass slab via Yingxia's LiquidGlass (ported LiquidGlass.swift/.metal):
+/// scene redrawn inside the lens, rim refraction + ripple wave in Metal,
+/// dark panel easing in below (Yingxia controlPane mask 0 / 0.16 / 0.32).
+private struct GlassPanelModifier<Fallback: View>: ViewModifier {
+    let skin: PlayerSkinStyle
+    let track: Track
+    let panelFrame: CGRect
+    let canvasSize: CGSize
+    let ripples: [GlassRipple]
+    @ViewBuilder let fallback: () -> Fallback
+
+    func body(content: Content) -> some View {
+        if skin == .glass, panelFrame.width > 0, canvasSize.width > 0 {
+            // Timeline only while a ripple lives (Yingxia pauses it otherwise),
+            // so the Metal wave ages smoothly without constant redraws.
+            if ripples.isEmpty {
+                slab(content, at: Date())
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                    slab(content, at: timeline.date)
+                }
+            }
+        } else {
+            content.background { fallback() }
+        }
+    }
+
+    private func slab(_ content: Content, at date: Date) -> some View {
+            let waves: [Float] = ripples.flatMap { ripple in
+                [Float(ripple.point.x - panelFrame.minX),
+                 Float(ripple.point.y - panelFrame.minY),
+                 Float(date.timeIntervalSince(ripple.start))]
+            }
+            return content
+                .background {
+                    RoundedRectangle(cornerRadius: 34, style: .circular)
+                        .fill(Color.black.opacity(0.93))
+                        .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
+                                                      .init(color: .black.opacity(0.5), location: 0.16),
+                                                      .init(color: .black, location: 0.32)],
+                                             startPoint: .top, endPoint: .bottom))
+                }
+                .liquidGlass(LiquidGlassLook.unread(dark: true, lastInk: nil),
+                             scene: GlassBackdropView(coverUrl: track.coverUrl,
+                                                      width: canvasSize.width,
+                                                      height: canvasSize.height),
+                             canvas: canvasSize,
+                             frame: CGRect(x: panelFrame.minX, y: panelFrame.minY,
+                                           width: panelFrame.width, height: panelFrame.height),
+                             radius: 34, tint: 1, ripples: waves)
+                .overlay {
+                    if !ripples.isEmpty {
+                        GlassRippleLayer(ripples: ripples, origin: panelFrame.origin)
+                            .clipShape(RoundedRectangle(cornerRadius: 34, style: .circular))
+                            .allowsHitTesting(false)
+                    }
+                }
     }
 }
 
